@@ -50,6 +50,47 @@ if __name__ == "__main__":
         print("[APO] The token is checked once, then kept in a cookie.")
         app.run(host="0.0.0.0", port=PORT, debug=False, use_reloader=False)
     elif frozen:
+        # 콘솔이 아닌 곳(파일·파이프)으로 출력될 때 cp949 가 못 쓰는 글자로 죽지 않게
+        try:
+            sys.stdout.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+        # '새 버전으로 다시 시작'으로 떴다면 앞의 APO 가 포트를 놓을 때까지 기다린다
+        # (app_update.launch 가 APO_WAIT_FOR_PORT 를 넘긴다).
+        from pathlib import Path as _P
+        from app.services.app_update import (PortBusy, WAIT_ENV, after_restart, busy_port_plan,
+                                             startup_owner)
+        _restarted = WAIT_ENV in os.environ
+        try:
+            for _msg in after_restart(PORT, _P(sys.executable)):
+                print("[APO] " + _msg, flush=True)
+        except PortBusy:
+            # 앞의 APO 가 끝나지 않았다 — 같은 포트에 둘이 뜨면 어느 쪽이 답할지 모른다
+            print(f"[APO] Port {PORT} is still in use by the previous APO. Close it, "
+                  "then start this file again.", flush=True)
+            try:
+                input("Press Enter to close this window...")
+            except EOFError:
+                pass
+            sys.exit(3)
+        # **이미 떠 있으면 둘째를 띄우지 않는다.** werkzeug 는 Windows 에서 주소 재사용을
+        # 켜서, 두 번 실행하면 같은 포트에 서버가 둘 뜬다(재비판 R23 실측). 떠 있는 것이
+        # APO 면 브라우저로 열고 끝내고, 다른 프로그램이면 그렇게 말한다(재비판 R24).
+        # 판단은 app_update.startup_owner 한곳에서 한다(재시작 직후 처리 포함).
+        _owner = startup_owner(PORT, _restarted)
+        if _owner != "free":
+            # 무엇을 말하고 어떻게 끝낼지는 app_update.busy_port_plan 한곳에서 정한다
+            _plan = busy_port_plan(_owner, PORT, _restarted)
+            for _line in _plan["lines"]:
+                print("[APO] " + _line, flush=True)
+            if _plan["open_browser"]:
+                webbrowser.open(f"http://127.0.0.1:{PORT}")
+            if _plan["wait"]:
+                try:
+                    input("Press Enter to close this window...")
+                except EOFError:
+                    pass
+            sys.exit(_plan["code"])
         # 데스크톱 exe: 로컬 전용(127.0.0.1)으로만 바인딩 → LAN 노출/무인증 접근 차단
         print(f"[APO] Local  : http://127.0.0.1:{PORT}")
         def _open_browser():

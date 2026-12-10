@@ -556,7 +556,7 @@ from app.services.license_checker import (
 from io import BytesIO
 
 import sys as _sys
-APO_VERSION = "v134-2026-09-21"
+APO_VERSION = "v141-2026-12-11"
 if getattr(_sys, 'frozen', False) and hasattr(_sys, '_MEIPASS'):
     BASE_DIR = Path(_sys._MEIPASS)
 else:
@@ -718,6 +718,13 @@ _ALLOWED_ORIGINS = frozenset(
 # ?token=… 을 붙이면 서버가 쿠키를 심고, 그 뒤로는 주소가 깨끗하다.
 import os as _os_env
 _DOCKER_MODE = _os_env.environ.get("APO_DOCKER") == "1"
+
+
+def _exit_for_new_version() -> None:
+    """'새 버전으로 다시 시작' 뒤 이 APO 를 끝낸다(포트를 놓는다). 정리 코드 없이 즉시."""
+    _os_env._exit(0)
+
+
 _AUTH_COOKIE = "apo_access"
 # 토큰이 너무 짧으면 요구하는 의미가 없다 — `-e APO_TOKEN=1` 을 막는다.
 _MIN_TOKEN_LEN = 16
@@ -1316,13 +1323,10 @@ def create_app() -> Flask:
         # 이 설정의 산출물이 무엇인지도 여기서 기록한다 — /exports 가 그것만
         # 내준다. 위에서 적었더니 바로 이 pop 에 지워져 링크가 즉시 죽었다.
         app.config['last_export_name'] = export_name
-        if saved.get("fqdn_cache"):
-            app.config['fqdn_cache'] = saved["fqdn_cache"]
         # 통계의 커버리지 서술도 함께 — 통계만 복원하면 'Open' 과 '같은 파일
         # 재업로드'의 워크북 문서정보가 갈린다(라운드 71). 복원은 반드시
         # _drop_previous_device_traces() **뒤**여야 한다 — collect_coverage
-        # 는 _DEVICE_SCOPED_KEYS 라 앞에 두면 곧바로 지워진다(fqdn_cache 와
-        # 같은 순서 규칙).
+        # 는 _DEVICE_SCOPED_KEYS 라 앞에 두면 곧바로 지워진다.
         if saved.get("runtime_stats") and saved.get("collect_coverage"):
             app.config['collect_coverage'] = saved["collect_coverage"]
         # 사용량의 출처도 마찬가지 — 값만 남고 출처가 사라지면 "이 판정의
@@ -1529,10 +1533,12 @@ def create_app() -> Flask:
         bad = [s["filename"] for s in sources if not s["rows"]]
         if bad and not merged:
             return jsonify({
-                "error": "No hit count / last used rows were recognised in "
-                         f"{', '.join(bad)}. Export the policy list from the "
-                         "device (Policy & Objects → right-click the column "
-                         "header → Export to CSV) and pick that file.",
+                "error": "No policy rows could be read from "
+                         f"{', '.join(bad)}. The CSV needs the ID column plus "
+                         "Hit Count and Last Used: on the FortiGate turn those "
+                         "three columns on in the policy list (gear icon, "
+                         "Configure Table), then Export to CSV and pick that "
+                         "file.",
                 "error_key": "csv_no_usage_rows", "files": ", ".join(bad),
                 "rows": 0, "matched": 0}), 409
 
@@ -2755,20 +2761,6 @@ def create_app() -> Flask:
             "ranges": sorted(str(x.get("cidr") if isinstance(x, dict) else x)
                              for x in (app.config.get('user_ranges') or [])),
             "object_rules": app.config.get('object_rules') or {},
-            # **FQDN 캐시도 판정 입력이다.** 두 화면 모두 도달불가·유보
-            # 판정에 _fqdn_map() 을 쓰는데, 이 캐시는 import·fetch-device 로
-            # 세션 중 바뀌면서 config·사용량·임계값 어느 것도 건드리지 않는다.
-            # 그래서 FQDN 만 바뀌면 판정이 실제로 갈리는데 지문이 같았다
-            # (게이트 correctness 렌즈). **캡처 시각이 아니라 맵 내용**을
-            # 넣는다 — 같은 내용을 다시 수집한 것은 어긋남이 아니다.
-            "fqdn": _fqdn_map() or {},
-            # **같은 캐시의 스코프도 판정 입력이다.** detect_unreachable 은
-            # snapshot_vdom 으로 게이트 대상 FQDN 집합을 뒤집는다
-            # (reachability.gated_fqdn_names — vdom-dns 를 켠 VDOM 이 있을 때).
-            # 그래서 해석 결과가 같아도 출처가 ''(덤프 import) → 'vdN'(장비
-            # 수집)으로 바뀌면 도달불가·유보 판정이 갈린다. map 만 넣으면
-            # 그 전환이 지문에 안 잡힌다(게이트 correctness, 잔여 구멍).
-            "fqdn_vdom": _fqdn_source_vdom() or "",
         }
         return _hashlib_sha256_bytes(
             json.dumps(basis, sort_keys=True, default=str).encode("utf-8")
@@ -2823,11 +2815,7 @@ def create_app() -> Flask:
             # 이번 분석에서 적용되지 않은 판정 규칙. export 시 Notes 시트로 실린다.
             "inactive_rules": describe_inactive_rules(app.config['profile']),
             # 정적 도달불가 검출. severity와 별개 축 — 등급을 바꾸지 않는다.
-            "reachability": {
-                **detect_unreachable(parsed, _fqdn_map(),
-                                     _fqdn_source_vdom()),
-                "fqdn_captured_at": _fqdn_captured_at(),
-            },
+            "reachability": detect_unreachable(parsed),
         })
 
     # ── AI 분석 (Ollama/hermes3 로컬) ──────────────────────────────────────
@@ -3012,7 +3000,7 @@ def create_app() -> Flask:
     # 앞 고객의 명명 규칙을 그대로 들고 갔고, 고객 B 정책이 고객 A 의 이름으로
     # 예외를 받아 등급이 6 으로 내려갔다(라운드 44 실측). 장비를 바꾸는 경로가
     # 다섯인데 그중 하나만 빠져도 새어 나간다 — 그래서 이 목록이 있다.
-    _DEVICE_SCOPED_KEYS = ('fqdn_cache', 'collect_device', 'remediation_device',
+    _DEVICE_SCOPED_KEYS = ('collect_device', 'remediation_device',
                            'collect_coverage',
                            'last_audit_timeline', 'csv_meta', 'last_export_name',
                            'object_rules',
@@ -3053,7 +3041,6 @@ def create_app() -> Flask:
             "user_ranges": app.config.get('user_ranges') or [],
             "csv_meta": app.config.get('csv_meta') or [],
             "runtime_stats": app.config.get('last_runtime_stats') or {},
-            "has_fqdn": bool(app.config.get('fqdn_cache')),
             # 감사 타임라인은 장비가 바뀌면 서버가 버린다. 화면이 그 사실을
             # 모르면 표와 내보내기 버튼을 그대로 두고, 누르면 400이 난다.
             "has_audit_timeline": bool(app.config.get('last_audit_timeline')),
@@ -3075,6 +3062,14 @@ def create_app() -> Flask:
         "index", "static", "version_endpoint", "get_profile", "ai_status",
         "ai_analyze", "license_status", "license_activate",
         "report_branding_get", "report_branding_set", "sample_report",
+        # demo_file: 번들된 고정 파일 둘만 읽는다 — 열린 장비를 읽지도 바꾸지도
+        # 않는다(sample_report 와 같은 근거). 게이트 안에 두면 장비가 열려
+        # 있는 동안 데모 파일 요청이 409 가 된다(2026-11-23 테스트가 잡음).
+        "demo_file",
+        # 권고 데이터 최신화·새 버전 확인: 앱 전체의 공개 데이터다 — 열린 장비를
+        # 읽지도 바꾸지도 않는다(2026-12-01).
+        "advisory_data_status", "advisory_data_update",
+        "updates_status", "updates_rescan", "updates_download_app", "updates_apply_app",
         "customer_add", "customer_rename", "customer_delete",
         # (b) 장비를 바꾸는 진입점
         "parse_config", "device_open", "device_delete", "collect_device",
@@ -3124,36 +3119,6 @@ def create_app() -> Flask:
         if (request.endpoint or "").rsplit(".", 1)[-1] in _GATE_EXEMPT:
             return None
         return _device_gate(what="request")
-
-    def _fqdn_map():
-        """도달불가 판정에 넘길 **FQDN 이름→IP 표**.
-
-        `app.config['fqdn_cache']` 는 `{"map": {...}, "captured_at": ...}` 라는
-        **껍데기**다. `detect_unreachable` 은 안쪽 `map` 을 받아야 하는데,
-        화면·워크북 경로만 `.get("map")` 을 하고 조치 후보 경로와 **되돌릴 수
-        없는 쓰기를 막는 보류 판정**은 껍데기를 통째로 넘기고 있었다. 그러면
-        모든 FQDN 조회가 빗나가는데 `capture_used` 는 여전히 True 라,
-        **아무도 눈치채지 못한다**(라운드 48 실측).
-        
-        결과: 워크북은 "정책 1을 먼저 처리하고 백업을 다시 뜨라"며 명령을
-        **일부러 비워** 내보내는데, 같은 세션의 조치 적용은 200 을 돌려주며
-        그 정책에 `set status disable` PUT 을 실제 방화벽으로 보냈다.
-        되돌릴 방법은 이 도구에 없다.
-
-        그래서 꺼내는 곳을 **하나로 만든다** — 이 값은 네 곳에서 쓰이고,
-        세 라운드 동안 한 곳을 고치면 다른 곳이 남았다.
-        """
-        return (app.config.get('fqdn_cache') or {}).get("map")
-
-    def _fqdn_captured_at():
-        return (app.config.get('fqdn_cache') or {}).get("captured_at")
-
-    def _fqdn_source_vdom():
-        # 이 스냅샷이 어느 VDOM 의 해석인가(수집 스코프). "" = 전역/덤프/미상.
-        # v108 부터 수집이 VDOM 스코프로 조회하므로 적용부(gated_fqdn_names)
-        # 가 이 사실을 알아야 한다 — 라운드 70, Jayden 승인.
-        return str((app.config.get('fqdn_cache') or {})
-                   .get("source_vdom") or "").strip()
 
     def _open_device_label() -> str:
         """산출물 파일명에 넣을 장비 표시 — 이름 + config 해시 앞자리.
@@ -3557,8 +3522,6 @@ def create_app() -> Flask:
         _drop_previous_device_traces()
         # 비운 **뒤에** 이 장비의 객체 명명 규칙을 되살린다
         app.config['object_rules'] = _normalize_object_rules(d.get("object_rules"))
-        if d.get("fqdn_cache"):
-            app.config['fqdn_cache'] = d["fqdn_cache"]
         app.config['collect_coverage'] = d.get("collect_coverage") or {}
         app.config['csv_meta'] = d.get("csv_meta") or []
         # 여는 것도 '만지는' 것이다 — 이걸 기록하지 않으면 열어서 판정하고
@@ -3942,6 +3905,34 @@ def create_app() -> Flask:
                         "hint": "200을 준 경로의 sample을 개발자에게 전달하면 "
                                 "그 형태에 맞는 파서를 만듭니다."})
 
+    # ── 데모 장비 (첫 사용자) ─────────────────────────────────────────────
+    # 설정 파일이 손에 없으면 이 도구가 무엇을 하는지 볼 길이 없었다(2026-11-23
+    # 첫 사용자 워크스루). 샘플 리포트가 쓰는 **같은 번들 설정**을 그대로
+    # 내려주고, 화면이 그것을 사용자의 파일과 **같은 업로드 경로**로 올린다 —
+    # 서버에 '데모 전용 판정 경로'를 따로 두면 데모가 실제와 다른 것을 보여줄
+    # 수 있다. 고정된 두 이름만 받는다(경로 조립 없음).
+    _DEMO_FILES = {"config": ("sample_config.conf", "DEMO-FGT-01.conf"),
+                   "policy-csv": ("sample_policy_stats.csv",
+                                  "DEMO-FGT-01_policy.csv")}
+
+    @app.get("/api/demo/<kind>")
+    def demo_file(kind):
+        entry = _DEMO_FILES.get(kind)
+        if entry is None:
+            return jsonify({"error": "Unknown demo file."}), 404
+        if getattr(_sys, 'frozen', False) and hasattr(_sys, '_MEIPASS'):
+            bundled = Path(_sys._MEIPASS) / "app" / "data"
+        else:
+            bundled = Path(__file__).resolve().parent / "data"
+        path = bundled / entry[0]
+        if not path.exists():
+            return jsonify({"error": "The demo device is not bundled in this build."}), 404
+        return app.response_class(
+            response=path.read_bytes(), status=200,
+            mimetype="text/plain",
+            headers={"Content-Disposition": f"attachment; filename={entry[1]}",
+                     "Cache-Control": "no-store"})
+
     # ── 샘플 리포트 (무료) ────────────────────────────────────────────────
     # 이 도구의 가치는 결국 엑셀 산출물인데, 지금까지는 **사기 전에 그걸 볼
     # 방법이 없었다**. 번들된 데모 설정으로 같은 파이프라인을 돌려 실제 워크북을
@@ -4003,8 +3994,7 @@ def create_app() -> Flask:
             "firewall": classify(view.get("firewall_policy", [])),
             "proxy": classify(view.get("firewall_proxy_policy", [])),
             "inactive_rules": describe_inactive_rules(app.config['profile']),
-            "reachability": {**detect_unreachable(parsed, None),
-                             "fqdn_captured_at": None},
+            "reachability": detect_unreachable(parsed),
             "report_meta": {
                 "apo_version": APO_VERSION,
                 "generated_at": _dt.now().strftime("%Y-%m-%d %H:%M"),
@@ -4516,31 +4506,10 @@ def create_app() -> Flask:
         # 받아온 값이라 CSV 파일이 아니고, 이 장비에 예전에 붙여 둔 CSV가
         # 있으면 그것만 근거로 남는다.
         app.config['csv_meta'] = _saved.get("csv_meta") or []
-        # 새 장비를 수집하면 이전 장비의 DNS 스냅샷은 무효다. 업로드 경로와
-        # 같은 불변식 — 수집이 FQDN을 못 가져왔다고 이전 캐시를 남기면
-        # 장비 A의 해석으로 장비 B를 판정하는 오탐이 난다(재비판 NEW-BUG).
-        #
-        # **이 초기화가 보관보다 먼저 와야 한다.** 순서가 뒤집혀 있던 동안에는
-        # 직전 장비의 해석이 이 장비 행에 저장되고, 정작 이 장비가 준 해석은
-        # 저장되지 않았다(라운드 14 실측). fqdn_cache의 map은 도달불가 판정에
-        # 들어가는 입력이므로, 남의 해석으로 이 장비 정책이 '가려짐'으로
-        # 증명될 수 있다.
-        app.config.pop('fqdn_cache', None)
-        if data["fqdn_map"]:
-            app.config['fqdn_cache'] = {
-                "map": data["fqdn_map"],
-                "captured_at": _dt.now().strftime("%Y-%m-%d %H:%M"),
-                # 어느 VDOM 스코프로 수집했는가 — vdom-dns 반전 게이트의 입력
-                "source_vdom": str(data.get("fqdn_scope_vdom") or ""),
-            }
         # 수집분은 방금 장비에서 받아온 값이 최신이다 — 보관된 통계로 덮지 않는다.
-        # FQDN은 **빈 값이어도 쓴다**. 안 쓰면 이번 수집이 해석을 못 가져왔을 때
-        # 옛 스냅샷이 행에 남아, 수집 직후 화면(커버리지 없음)과 Open 했을 때
-        # (옛 해석 복원)의 근거가 갈린다.
         app.config['collect_coverage'] = data.get("stats_coverage") or {}
         _store.update_device_inputs(
             _did, runtime_stats=data["runtime_stats"],
-            fqdn_cache=app.config.get('fqdn_cache') or {},
             collect_coverage=app.config['collect_coverage'])
         app.config['user_ranges'] = _saved.get("user_ranges") or []
         from app.services.policy_renderer import build_view_model as _bvm
@@ -4564,148 +4533,11 @@ def create_app() -> Flask:
             "runtime_stats": data["runtime_stats"],
             # 종류별로 나뉘어 있으므로 합계를 센다(예전엔 평평한 dict였다).
             "stats_count": _stats_count(data["runtime_stats"]),
-            "fqdn_count": len(data["fqdn_map"]),
             "warnings": warnings,
             "session": _device_session(),
             "view": view,
             "parsed": parsed,
         })
-
-    # ── FQDN 캐시 (B-10) — dnsproxy 덤프로 FQDN 정책 판정 포함 ────────────
-    def _fqdn_vdom_dns_warning(scope: str = "") -> str:
-        """vdom-dns 를 켠 VDOM 이 있으면 그 제외 사실을 말하는 경고(없으면 "").
-
-        수집 경로(collect_from_device)만 경고하고 이 두 경로(덤프 업로드·
-        단독 조회)는 침묵해, 화면이 "Applied — assessed" 라고만 말했다
-        (라운드 65, 3렌즈 수렴 — 주석은 warning 필드를 약속했는데 미구현).
-        """
-        _vdd = [v for v in (((app.config.get('last_parsed') or {})
-                             .get("meta") or {}).get("vdom_dns_vdoms")
-                            or []) if v]
-        if not _vdd:
-            return ""
-        _sc = str(scope or "").strip()
-        if _sc and _sc.lower() in {v.lower() for v in _vdd}:
-            # 스냅샷이 자체 DNS VDOM 의 해석 → 적용 방향이 반전된다
-            # (라운드 70, Jayden 승인).
-            return (f"This snapshot was collected from VDOM '{_sc}', which "
-                    "uses its own DNS (vdom-dns) — it is used as evidence "
-                    "for FQDN objects in that VDOM only; FQDN objects in "
-                    "other VDOMs stay unproven.")
-        return ("VDOM(s) with their own DNS settings (vdom-dns): "
-                + ", ".join(_vdd)
-                + " — this snapshot is not used as evidence for FQDN objects "
-                "in those VDOMs (their resolution may differ); those "
-                "policies stay unproven.")
-
-    @app.post("/api/fqdn-cache/import")
-    def fqdn_cache_import():
-        # FQDN 해석은 도달불가 판정에 들어가는 **판정 입력**이다 — 대역·CSV와
-        # 같은 게이트를 지난다.
-        from app.parsers.fqdn_cache_parser import parse_dnsproxy_dump
-        uploaded = request.files.get("dump")
-        if not uploaded:
-            return jsonify({"error": "dump file is required — output of "
-                            "'diagnose test application dnsproxy 6'"}), 400
-        text = uploaded.read().decode("utf-8-sig", errors="ignore")
-        mapping = parse_dnsproxy_dump(text)
-        if not mapping:
-            # 왜 실패했는지 알 수 있게 진단을 함께 준다. "인식 못 했다"만
-            # 던지면 사용자가 파일이 잘못된 건지 도구가 못 읽는 건지 모른다.
-            lines = text.splitlines()
-            import re as _re
-            has_dom = any(_re.search(r'[A-Za-z0-9\-]+\.[A-Za-z]{2,}', ln)
-                          for ln in lines[:2000])
-            has_ip = any(_re.search(r'\d{1,3}(?:\.\d{1,3}){3}', ln)
-                         for ln in lines[:2000])
-            hint = ("The file has domains and IPs but not in a layout this "
-                    "parser recognizes — please send a few sample lines so "
-                    "it can be supported."
-                    if (has_dom and has_ip) else
-                    "The file does not appear to contain FQDN entries. Run "
-                    "'diagnose test application dnsproxy 6' (or 'diagnose "
-                    "firewall fqdn list') and save the full console output.")
-            return jsonify({
-                "error": f"No FQDN→IP entries recognized. {hint}",
-                # 두 갈래는 **서로 다른 문장**이라 사전 키도 갈라야 한다 —
-                # 이어붙인 결과 하나를 키로 삼으면 어느 쪽도 못 맞춘다.
-                "error_key": ("fqdn_unknown_layout" if (has_dom and has_ip)
-                              else "fqdn_no_entries"),
-                "diagnostics": {"lines": len(lines),
-                                "domains_seen": has_dom,
-                                "ipv4_seen": has_ip},
-            }), 400
-        app.config['fqdn_cache'] = {
-            "map": mapping,
-            "captured_at": _dt.now().strftime("%Y-%m-%d %H:%M"),
-        }
-        # FQDN 해석도 그 장비의 입력이다 — 보관소에 함께 남긴다.
-        if app.config.get('device_id'):
-            from app.services import device_store as _store
-            _store.update_device_inputs(app.config['device_id'],
-                                        fqdn_cache=app.config['fqdn_cache'])
-        _w = _fqdn_vdom_dns_warning()
-        return jsonify({"ok": True, "names": len(mapping),
-                        "ips": sum(len(v) for v in mapping.values()),
-                        "captured_at": app.config['fqdn_cache']["captured_at"],
-                        **({"warning": _w} if _w else {})})
-
-    @app.post("/api/fqdn-cache/fetch-device")
-    def fqdn_cache_fetch_device():
-        """연결된 장비에서 FQDN 해석만 가져온다 — 덤프 파일 없이."""
-        payload = request.get_json(silent=True) or {}
-        device, err = _resolve_device(payload)
-        if err:
-            return err
-        # FQDN 해석의 VDOM 경계는 config 의 vdom-dns 사실로 판정한다
-        # (라운드 64, Jayden 승인 — 라운드 57 의 409 일괄 차단을 대체).
-        # 적용부(reachability.build_address_map)가 vdom-dns 를 켠 VDOM 의
-        # FQDN 객체를 환원에서 제외하므로 수집 자체는 안전하다. 켠 VDOM 이
-        # 있으면 그 사실을 응답 warning 으로 싣는다(라운드 66 — 주석만 있고
-        # 필드가 없어 화면이 "Applied — assessed" 라고만 말했다).
-        from app.services.device_collector import fetch_fqdn_map
-        import requests as _req
-        # vdom 모드 장비(단일 VDOM 포함)는 스코프 없는 조회가 빈 결과를 줄 수
-        # 있다(OA 실장비 실측) — 열린 config 가 vdom 모드면 등록 VDOM(없으면
-        # 유일 VDOM)으로 스코프를 지정한다.
-        _cfg_vd = [v for v in (((app.config.get('last_parsed') or {})
-                                .get("meta") or {}).get("vdoms") or []) if v]
-        _dev_vd = str((device or {}).get("vdom") or "").strip()
-        _scope = ""
-        if _cfg_vd:
-            _scope = (_dev_vd if _dev_vd and _dev_vd.lower()
-                      in {v.lower() for v in _cfg_vd}
-                      else (_cfg_vd[0] if len(_cfg_vd) == 1 else ""))
-        try:
-            mapping = fetch_fqdn_map(
-                device, _scope,
-                allow_unscoped_fallback=(len(_cfg_vd) <= 1))
-        except ValueError as exc:
-            return jsonify({"error": str(exc)}), 400
-        except _req.exceptions.SSLError:
-            return jsonify({"error": "TLS verification failed."}), 502
-        except _req.exceptions.RequestException:
-            return jsonify({"error": "Could not reach the device."}), 502
-        if not mapping:
-            return jsonify({"error": "The device reported no resolved FQDN "
-                            "addresses. FQDN objects resolve only after they "
-                            "have been used."}), 400
-        app.config['fqdn_cache'] = {
-            "map": mapping,
-            "captured_at": _dt.now().strftime("%Y-%m-%d %H:%M"),
-            # 어느 VDOM 스코프로 수집했는가 — vdom-dns 반전 게이트의 입력
-            "source_vdom": _scope,
-        }
-        # FQDN 해석도 그 장비의 입력이다 — 보관소에 함께 남긴다.
-        if app.config.get('device_id'):
-            from app.services import device_store as _store
-            _store.update_device_inputs(app.config['device_id'],
-                                        fqdn_cache=app.config['fqdn_cache'])
-        _w = _fqdn_vdom_dns_warning(_scope)
-        return jsonify({"ok": True, "names": len(mapping),
-                        "ips": sum(len(v) for v in mapping.values()),
-                        "captured_at": app.config['fqdn_cache']["captured_at"],
-                        **({"warning": _w} if _w else {})})
 
     # ── 감사 증적 (B-06) — 스냅샷 시계열 → Review Evidence ────────────────
     @app.post("/api/audit/timeline")
@@ -4837,6 +4669,110 @@ def create_app() -> Flask:
         raw_config = app.config.get('last_raw_config', '')
         result = run_advisor(meta, raw_config)
         return jsonify(result)
+
+    # ── 권고 데이터 최신화 (2026-12-01) ─────────────────────────────────────
+    # 앱 내장 스냅샷 뒤에 나온 FortiOS 권고를 **서명된 묶음**으로 받는다
+    # (app/services/advisory_data.py). 사용자가 버튼을 누를 때만 접속하고, 보내는
+    # 것은 없다. 판정 규칙·설정 문법은 여기로 오지 않는다 — 새 버전으로만 온다.
+    def _advisory_status_payload(extra: dict | None = None):
+        from app.services.version_advisor import advisory_data_status
+        return jsonify({**advisory_data_status(), **(extra or {})})
+
+    @app.get("/api/advisory/data")
+    def advisory_data_status():
+        return _advisory_status_payload()
+
+    def _install_pack(raw: bytes):
+        from app.services import advisory_data as _ad
+        from app.services.version_advisor import _load_db
+        try:
+            res = _ad.install(raw, _load_db())
+        except _ad.PackError as exc:
+            return jsonify(exc.payload()), 400
+        except OSError:
+            return jsonify({"error": "Could not save the advisory data on this PC."}), 503
+        _load_db.cache_clear()
+        return _advisory_status_payload({"installed": res["installed"],
+                                         "reason": res.get("reason") or ""})
+
+    @app.post("/api/advisory/data/update")
+    def advisory_data_update():
+        from app.services import advisory_data as _ad
+        try:
+            raw = _ad.fetch_pack()
+        except _ad.PackError as exc:
+            return jsonify(exc.payload()), 502
+        return _install_pack(raw)
+
+    # ── 업데이트 폴더 (2026-12-01) — 인터넷망·폐쇄망이 같은 폴더로 동작 ─────
+    # 상태 조회(GET)마다 폴더에 시험 파일을 쓰지 않는다 — 한 번 알아내 두고, '폴더 다시
+    # 확인'·받기·적용 때만 다시 본다(리뷰 게이트 v139)
+    _write_folder_memo: dict = {}
+
+    def _write_folder_or_none(_ad, fresh: bool = False):
+        if fresh or "v" not in _write_folder_memo:
+            try:
+                _write_folder_memo["v"] = str(_ad.writable_updates_dir())
+            except _ad.PackError:
+                _write_folder_memo["v"] = None
+        return _write_folder_memo["v"]
+
+    def _updates_payload(extra: dict | None = None):
+        from app.services import advisory_data as _ad, app_update as _au
+        from app.services.version_advisor import advisory_data_status
+        return jsonify({
+            "current": APO_VERSION.split("-")[0],
+            "data": advisory_data_status(),
+            "app": _au.local_release(APO_VERSION),
+            "folders": [str(d) for d in _ad.updates_dirs()],
+            # 화면·폐쇄망 안내가 가리킬 곳 = **실제로 받아 두는 곳.** APO 폴더에 쓸 수 없으면
+            # (Program Files 등) 사용자 폴더로 떨어지는데, 화면이 첫 후보만 보여 줘 빈
+            # 폴더를 복사하게 했다(리뷰 게이트 v139)
+            "write_folder": _write_folder_or_none(_ad, fresh=bool(extra and extra.get("_fresh"))),
+            "can_restart": _au.app_dir() is not None,
+            **{k: v for k, v in (extra or {}).items() if not k.startswith("_")},
+        })
+
+    @app.get("/api/updates")
+    def updates_status():
+        return _updates_payload()
+
+    @app.post("/api/updates/rescan")
+    def updates_rescan():
+        # 폐쇄망: 파일을 폴더에 넣은 뒤 누른다 — 권고 데이터를 다시 읽는다
+        from app.services.version_advisor import _load_db
+        _load_db.cache_clear()
+        return _updates_payload({"_fresh": True})
+
+    @app.post("/api/updates/download-app")
+    def updates_download_app():
+        from app.services import app_update as _au
+        try:
+            res = _au.download_release(APO_VERSION)
+        except _au.UpdateError as exc:
+            return jsonify(exc.payload()), 502
+        except OSError:
+            return jsonify({"error": "Could not save the new version on this PC."}), 503
+        return _updates_payload({"download": res, "_fresh": True})
+
+    @app.post("/api/updates/apply-app")
+    def updates_apply_app():
+        from app.services import app_update as _au
+        try:
+            res = _au.apply_release(APO_VERSION)
+        except _au.UpdateError as exc:
+            return jsonify(exc.payload()), 400
+        except OSError:
+            # 새 버전을 띄우지 못했으면 지금 APO 를 끄지 않는다
+            return jsonify({"error": "Could not start the new version. Run it yourself "
+                                     "from the APO folder."}), 500
+        # 응답을 보낸 뒤 이 프로세스를 끝낸다 — 새 버전이 같은 포트를 쓴다.
+        # **이 파일에는 `os` 라는 이름이 없다**(`_os_env` 뿐) — `os._exit` 로 적었더니 타이머
+        # 스레드에서 NameError 로 조용히 죽어, 옛 APO 가 포트를 쥔 채 남고 새 버전은
+        # PortBusy 로 끝났다(리뷰 게이트 v139). 끝내는 일은 _exit_for_new_version 한곳.
+        import threading as _th
+        _th.Timer(1.0, _exit_for_new_version).start()
+        return jsonify({"ok": True, **res})
 
     # ── 구 대역 잔존 참조 (Re-IP 1단계) ──────────────────────────────────
     @app.post("/api/ip-references")
@@ -6017,9 +5953,7 @@ def create_app() -> Flask:
         try:
             from app.services.reachability import detect_unreachable as _du
             from app.services.workbook_exporter import _vdom_of
-            # classify 와 같은 스냅샷 스코프를 전달한다 — 빠지면 반전 게이트
-            # (R70-1)가 이 경로에만 없어 계획과 후보가 갈린다(라운드 71).
-            _reach = _du(parsed, _fqdn_map(), _fqdn_source_vdom())
+            _reach = _du(parsed)
         except Exception as exc:
             print(f"[APO] reachability for candidates failed: {exc}", flush=True)
             _reach = {"unreachable": []}
@@ -6085,8 +6019,8 @@ def create_app() -> Flask:
         try:
             from app.services.reachability import detect_unreachable as _du
             from app.services.workbook_exporter import _vdom_of
-            # 후보·계획·쓰기가 같은 답을 해야 한다 — classify 와 동일 스코프.
-            reach = _du(parsed, _fqdn_map(), _fqdn_source_vdom())
+            # 후보·계획·쓰기가 같은 답을 해야 한다 — classify 와 같은 입력.
+            reach = _du(parsed)
         except Exception:
             return {}
         unreach_items = reach.get("unreachable") or []

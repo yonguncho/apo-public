@@ -1,4 +1,4 @@
-"""장비 직접 수집 — FortiGate REST API로 config·통계·FQDN을 한 번에.
+"""장비 직접 수집 — FortiGate REST API로 config·통계를 한 번에.
 
 파일을 하나씩 올리는 대신, 등록된 장비(remediation과 같은 연결 정보)에
 접속해 분석에 필요한 입력을 모두 읽어온다. 읽기 전용 동작이며, 쓰기는
@@ -11,7 +11,6 @@
   - configuration      GET monitor/system/config/backup?scope=global
   - policy 통계        GET monitor/firewall/policy      (bytes/last_used/…)
   - proxy 통계         GET monitor/firewall/proxy-policy
-  - FQDN 해석 IP       GET monitor/firewall/address-fqdns
 """
 from __future__ import annotations
 
@@ -164,52 +163,6 @@ def _looks_valid_ipv4(text: str) -> bool:
     return not (ip.is_unspecified or ip.is_loopback or ip.is_multicast)
 
 
-def _fqdn_map_from_monitor(payload) -> dict:
-    """monitor/firewall/address-fqdns 응답 -> {fqdn(소문자): [ip,...]}."""
-    out: dict = {}
-    results = (payload or {}).get("results")
-    if isinstance(results, dict):
-        results = list(results.values())
-    for row in results or []:
-        if not isinstance(row, dict):
-            continue
-        name = (row.get("fqdn") or row.get("name") or "").lower().strip().strip(".")
-        if not name:
-            continue
-        addrs = row.get("addrs") or row.get("addresses") or row.get("ipv4") or []
-        if isinstance(addrs, (str, bytes)):
-            addrs = [addrs]
-        elif isinstance(addrs, dict):
-            addrs = list(addrs.values())
-        elif not isinstance(addrs, (list, tuple, set)):
-            continue        # 숫자 등 비-이터러블 → 이 항목 건너뜀(500 방지)
-        ips = []
-        for a in addrs:
-            if isinstance(a, dict):
-                # or 체인으로 첫 키만 보면 "ip":"0.0.0.0" 때문에 유효한
-                # 형제 값을 버린다. 후보를 전부 시도한다(재비판 PASS 잔여점).
-                cands = [a.get(k) for k in ("ip", "addr", "ipv4")]
-            else:
-                cands = [a]
-            a = next((str(x).strip() for x in cands
-                      if x is not None and _looks_valid_ipv4(str(x).strip())), "")
-            # 반드시 유효 IPv4여야 한다. 검증 없이 담으면 필드 변형 시
-            # 'x'·'123456' 같은 잡값이 판정 입력으로 들어간다(재비판).
-            try:
-                parsed_ip = ipaddress.IPv4Address(a)
-            except ipaddress.AddressValueError:
-                continue
-            if parsed_ip.is_unspecified or parsed_ip.is_loopback                     or parsed_ip.is_multicast:
-                continue
-            ips.append(str(parsed_ip))
-        if ips:
-            out.setdefault(name, [])
-            for ip in ips:
-                if ip not in out[name]:
-                    out[name].append(ip)
-    return {k: sorted(v) for k, v in out.items() if v}
-
-
 # 후보 엔드포인트를 두드려 **응답 형태만** 확인하는 진단.
 #
 # ISDB·geography는 오프라인 config만으로 환원할 수 없어 도달불가 검사에서
@@ -224,8 +177,6 @@ _PROBE_PATHS = [
     ("monitor/firewall/internet-service-basic", None),
     # geography
     ("cmdb/firewall/address?filter=type==geography", None),
-    # 참고용 — 이미 쓰는 경로가 이 장비에서도 되는지 대조
-    ("monitor/firewall/address-fqdns", None),
     # 사용량 통계 — OA 실장비에서 수집 경로만 판정에 사용량이 반영되지 않는
     # 증상(파일 CSV 추가 시 동일해짐)이 보고됐다. 이 FortiOS 버전의 응답에
     # hit_count/last_used 필드가 실제로 있는지(키 구성 요약) 실물로 확인한다
@@ -286,7 +237,7 @@ def probe_endpoints(device: dict) -> list[dict]:
     """후보 REST 경로를 두드려 **형태만** 보고한다. 파싱하지 않는다.
 
     2단계로 돈다:
-      1) 파라미터 없이 되는 경로들 — ISDB 목록·geography·FQDN
+      1) 파라미터 없이 되는 경로들 — ISDB 목록·geography·사용량 통계
       2) 1단계에서 얻은 실제 ISDB id로, 파라미터가 필요해 424로 떨어지던
          상세 조회를 다시 시도
 
@@ -332,8 +283,7 @@ def probe_endpoints(device: dict) -> list[dict]:
     # total 유무·페이지 절단 여부)를 볼 수 없다(OA 실장비 2026-08-19).
     # start/count 를 함께 보내 이 버전이 페이지 파라미터를 받는지도 본다.
     _scope = str((device or {}).get("vdom") or "").strip() or "root"
-    for path in ("monitor/firewall/policy", "monitor/firewall/proxy-policy",
-                 "monitor/firewall/address-fqdns"):
+    for path in ("monitor/firewall/policy", "monitor/firewall/proxy-policy"):
         _call(path, {"vdom": _scope, "start": 0, "count": 1000},
               label=f"{path}?vdom={_scope}&start=0&count=1000")
 
@@ -351,52 +301,14 @@ def probe_endpoints(device: dict) -> list[dict]:
     return out
 
 
-def fetch_fqdn_map(device: dict, scope_vdom: str = "",
-                   allow_unscoped_fallback: bool = True) -> dict:
-    """FQDN 해석만 조회한다 — config는 이미 있고 FQDN만 필요할 때.
-
-    파일 업로드로 분석 중이어도 장비가 등록돼 있으면 덤프를 뜰 필요 없이
-    이 경로로 최신 해석을 가져온다.
-
-    scope_vdom: vdom 모드 장비면 그 VDOM 으로 스코프를 지정한다 — 미범위
-    호출은 vdom 모드 장비(단일 VDOM 포함)에서 빈 결과를 줄 수 있다(OA
-    실장비 실측 2026-08-19: "해석 0건" 의 원인). 스코프 결과가 비면
-    무파라미터로 한 번 더(버전 차이 방어).
-    """
-    ip, port, token, verify = _device_conn(device)
-    if not token:
-        raise ValueError("API token is required")
-    params = {"vdom": scope_vdom} if scope_vdom else None
-    try:
-        status, mapping = _paged_monitor(
-            ip, port, token, verify, "monitor/firewall/address-fqdns",
-            params, _fqdn_map_from_monitor)
-    except ValueError:
-        raise ValueError("The device returned an unexpected response for "
-                         "FQDN resolutions.")
-    if params and not mapping and allow_unscoped_fallback:
-        try:
-            st2, m2 = _paged_monitor(
-                ip, port, token, verify, "monitor/firewall/address-fqdns",
-                None, _fqdn_map_from_monitor)
-        except ValueError:
-            st2, m2 = None, {}
-        if m2:
-            return m2
-        if status != 200 and st2 == 200:
-            status = st2
-    if status != 200:
-        raise ValueError(
-            f"FQDN resolutions unavailable (HTTP {status}). The token "
-            "needs read access to firewall monitor data.")
-    return mapping
-
-
 def collect_from_device(device: dict) -> dict:
-    """장비에서 config·통계·FQDN을 수집한다.
+    """장비에서 config·통계를 수집한다.
 
-    반환: {"config_text": str, "runtime_stats": dict, "fqdn_map": dict,
-           "warnings": [str]}  — config_text는 필수(없으면 예외).
+    FQDN 해석(DNS 캐시)은 읽지 않는다 — FQDN 은 config 의 문자열로 비교한다
+    (2026-11-25 Jayden).
+
+    반환: {"config_text": str, "runtime_stats": dict, "warnings": [str]}
+          — config_text는 필수(없으면 예외).
     """
     ip, port, token, verify = _device_conn(device)
     if not token:
@@ -442,7 +354,6 @@ def collect_from_device(device: dict) -> dict:
         _parsed_cfg = FortiGateConfigParser(config_text).parse()
         _meta = _parsed_cfg.get("meta") or {}
         cfg_vdoms = [v for v in (_meta.get("vdoms") or []) if v]
-        vdom_dns_vdoms = [v for v in (_meta.get("vdom_dns_vdoms") or []) if v]
         multi_vdom = len(cfg_vdoms) > 1
         cfg_policy_counts = {
             "firewall": len(_parsed_cfg.get("firewall_policy") or []),
@@ -464,7 +375,6 @@ def collect_from_device(device: dict) -> dict:
         # 파싱이 안 되는 config 는 어차피 서버 단계에서 실패한다 — 여기서는
         # 구형 휴리스틱으로 보수 폴백만 한다.
         cfg_vdoms = []
-        vdom_dns_vdoms = []
         multi_vdom = "\nconfig vdom" in ("\n" + config_text)
         cfg_policy_counts = {}
         cfg_policy_counts_by_vdom = {}
@@ -575,73 +485,9 @@ def collect_from_device(device: dict) -> dict:
                 "device does not say which one its statistics belong to — "
                 "usage statistics were not applied")
 
-    # 3) FQDN 해석 IP (선택)
-    #
-    # **FQDN 해석의 VDOM 경계는 config 의 vdom-dns 사실로 판정한다**(라운드
-    # 64, Jayden 승인 — 라운드 57 의 일괄 억제를 대체). FortiOS 의 FQDN
-    # 해석은 기본적으로 전역 DNS 를 따르므로, 어느 VDOM 도
-    # `config system vdom-dns` 를 켜지 않았다면 해석은 공통이고 스냅샷을
-    # 전 VDOM 에 적용해도 옳다. 켠 VDOM 이 있으면 그 VDOM 의 FQDN 객체만
-    # 적용에서 제외된다(reachability.build_address_map 이 meta 를 보고
-    # 제외) — 여기서는 그 사실을 경고로 말한다.
-    fqdn_map: dict = {}
-    _scope_is_vdom_dns = (_scope_vdom and _scope_vdom.lower() in
-                          {v.lower() for v in vdom_dns_vdoms})
-    if multi_vdom and vdom_dns_vdoms:
-        if _scope_is_vdom_dns:
-            # 스코프 VDOM 이 자체 DNS 를 쓴다 — 이 스냅샷은 그 VDOM 의
-            # 해석이므로 적용 방향이 반전된다(라운드 70, Jayden 승인).
-            warnings.append(
-                f"FQDN resolutions were collected from VDOM '{_scope_vdom}', "
-                "which uses its own DNS (vdom-dns) — they are applied to "
-                "FQDN objects in that VDOM only; FQDN objects in other "
-                "VDOMs stay unproven.")
-        else:
-            warnings.append(
-                "VDOM(s) with their own DNS settings (vdom-dns): "
-                f"{', '.join(vdom_dns_vdoms)} — FQDN resolutions collected "
-                "from this device are not applied to FQDN objects in those "
-                "VDOMs (their resolution may differ); those policies stay "
-                "unproven.")
-    try:
-        # 통계와 같은 스코프 규칙(vdom 모드면 단일 VDOM 이어도 지정 — OA
-        # 실장비 실측: 미범위 호출이 빈 결과) + 같은 무파라미터 폴백 +
-        # 같은 페이지 절단 방어(해석 1000건 이상 장비).
-        stf, fmap = _paged_monitor(ip, port, token, verify,
-                                   "monitor/firewall/address-fqdns",
-                                   stats_params, _fqdn_map_from_monitor)
-        if stats_params and not multi_vdom and (stf != 200 or not fmap):
-            stf2, fmap2 = _paged_monitor(ip, port, token, verify,
-                                         "monitor/firewall/address-fqdns",
-                                         None, _fqdn_map_from_monitor)
-            if stf2 == 200 and (stf != 200 or fmap2):
-                stf, fmap = stf2, fmap2
-        if stf == 200:
-            fqdn_map = fmap
-            # **0건도 사실이고, 말해야 한다.** 200 을 받고 빈 결과가 오는 것은
-            # 흔하다 — FortiGate 는 FQDN 객체를 **트래픽이 실제로 그 규칙을
-            # 쓴 뒤에야** 해석해 두기 때문이다. 아무 말이 없으면 사용자는
-            # 수집이 다 됐다고 믿는데, 정작 FQDN 정책은 '판정 불가'로 빠지고
-            # 그 사유는 방금 한 일(수집)을 다시 하라고 시킨다(Jayden 실사용
-            # 지적). 판정 입력이 비었으면 비었다고 한다.
-            if not fqdn_map:
-                warnings.append(
-                    "The device returned no resolved FQDN addresses — a "
-                    "FortiGate resolves an FQDN object only after traffic "
-                    "uses it, so FQDN-based policies stay unjudged until "
-                    "then")
-        else:
-            warnings.append(f"FQDN resolutions unavailable (HTTP {stf})")
-    except (requests.RequestException, ValueError):
-        warnings.append("FQDN resolutions could not be read")
-
     return {
         "config_text": config_text,
         "runtime_stats": runtime_stats,
-        "fqdn_map": fqdn_map,
-        # 이 FQDN 스냅샷이 어느 VDOM 스코프로 수집됐는가("" = 무스코프).
-        # 적용부의 vdom-dns 반전 게이트 입력(라운드 70, Jayden 승인).
-        "fqdn_scope_vdom": _scope_vdom,
         "stats_coverage": stats_coverage,
         "warnings": warnings,
     }

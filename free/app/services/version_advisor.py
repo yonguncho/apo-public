@@ -12,22 +12,50 @@ import sys as _sys
 from pathlib import Path
 from functools import lru_cache
 
-# FortiOS build number → version mapping (static table, no build_vuln_db.py needed)
+# FortiOS build number → version mapping.
+# **공식 릴리스 노트(introduction-and-supported-models 의 "FortiOS X.Y.Z build N")와
+# 대조한 값이다(2026-12-01).** 출처(버전마다 한 쪽):
+#   https://docs.fortinet.com/document/fortigate/<X.Y.Z>/fortios-release-notes/760203/introduction-and-supported-models
+#   — 첫 문단 "This guide provides release information for FortiOS X.Y.Z build N".
+#   재확인(2026-12-01): 7.2.9=1688, 7.4.3=2573, 7.6.2=3462 (리뷰 게이트가 짚은 세 값).
+# 이전 표는 7.2.9 이후 다수가 틀려(19곳 — 1802/1804,
+# 2913/2914 처럼 연달아 붙은 번호), 그 버전 장비의 패치 레벨을 모르는 것으로 처리했다.
+# 새 버전은 권고 데이터 묶음의 "builds" 로도 온다(_build_map) — 앱을 다시 내지 않아도
+# 새 FortiOS 버전을 알아본다.
 BUILD_TO_VERSION: dict[int, str] = {
     # 7.2.x
     1157: "7.2.0", 1254: "7.2.1", 1255: "7.2.2", 1262: "7.2.3",
     1396: "7.2.4", 1517: "7.2.5", 1575: "7.2.6", 1577: "7.2.7",
-    1639: "7.2.8", 1702: "7.2.9", 1703: "7.2.10", 1790: "7.2.11",
-    1802: "7.2.12", 1804: "7.2.13",
+    1639: "7.2.8", 1688: "7.2.9", 1706: "7.2.10", 1740: "7.2.11",
+    1761: "7.2.12", 1762: "7.2.13", 1778: "7.2.14",
     # 7.4.x
-    2360: "7.4.0", 2463: "7.4.1", 2571: "7.4.2", 2575: "7.4.3",
-    2662: "7.4.4", 2703: "7.4.5", 2726: "7.4.6", 2727: "7.4.7",
-    2816: "7.4.8", 2913: "7.4.9", 2914: "7.4.10", 3003: "7.4.11",
-    3007: "7.4.12",
+    2360: "7.4.0", 2463: "7.4.1", 2571: "7.4.2", 2573: "7.4.3",
+    2662: "7.4.4", 2702: "7.4.5", 2726: "7.4.6", 2731: "7.4.7",
+    2795: "7.4.8", 2829: "7.4.9", 2867: "7.4.10", 2878: "7.4.11",
+    2902: "7.4.12", 2933: "7.4.13",
     # 7.6.x
-    3401: "7.6.0", 3457: "7.6.1", 3464: "7.6.2", 3557: "7.6.3",
-    3602: "7.6.4", 3662: "7.6.5", 3666: "7.6.6", 3706: "7.6.7",
+    3401: "7.6.0", 3457: "7.6.1", 3462: "7.6.2", 3510: "7.6.3",
+    3596: "7.6.4", 3651: "7.6.5", 3652: "7.6.6", 3704: "7.6.7",
+    3744: "7.6.8",
 }
+
+
+def _build_map() -> dict[int, str]:
+    """코드의 표 + 권고 데이터의 "builds"(더 새 버전). 데이터 쪽이 같은 빌드를 다르게
+    말하면 데이터를 따른다 — 데이터가 공식 노트에서 새로 읽은 값이다."""
+    out = dict(BUILD_TO_VERSION)
+    extra = _load_db().get("builds")
+    if not isinstance(extra, dict):
+        return out                       # 모양이 틀린 데이터가 버전 판별을 죽이지 않게
+    for b, ver in extra.items():
+        if not re.fullmatch(r"\d+\.\d+\.\d+", str(ver)):
+            continue
+        try:
+            out[int(b)] = str(ver)
+        except (TypeError, ValueError):
+            continue
+    return out
+
 
 # ── Feature detection patterns ───────────────────────────────────────────────
 # _NEEDS_EDIT_ENTRIES: block header alone is not enough — real edit entries required.
@@ -175,8 +203,8 @@ def _ver_tuple(v: str) -> tuple[int, ...]:
     return tuple(parts[:3])
 
 
-@lru_cache(maxsize=1)
-def _load_db() -> dict:
+def _load_bundled_db() -> dict:
+    """빌드할 때 앱에 넣은 스냅샷."""
     if getattr(_sys, 'frozen', False) and hasattr(_sys, '_MEIPASS'):
         db_path = Path(_sys._MEIPASS) / "app" / "data" / "vuln_db.json"
     else:
@@ -184,8 +212,32 @@ def _load_db() -> dict:
     if not db_path.exists():
         return {"bugs": {}, "cves": []}
     with open(db_path, encoding="utf-8") as f:
-        db = json.load(f)
+        return json.load(f)
+
+
+_DB_SOURCE = {"source": "bundled", "bundled_at": None}
+
+
+@lru_cache(maxsize=1)
+def _load_db() -> dict:
+    """앱 내장 스냅샷과 받아 둔 서명 묶음 중 더 새 것(advisory_data.pick).
+
+    받은 묶음을 설치하면 `_load_db.cache_clear()` 로 다시 읽는다."""
+    from app.services import advisory_data
+    bundled = _load_bundled_db()
+    db, source = advisory_data.pick(bundled)
+    _DB_SOURCE["source"] = source
+    _DB_SOURCE["bundled_at"] = bundled.get("generated_at")
     return _repair_db(db)
+
+
+def advisory_data_status() -> dict:
+    """화면에 늘 보여 줄 '이 권고는 언제 기준인가'."""
+    db = _load_db()
+    return {"generated_at": db.get("generated_at"), "source": _DB_SOURCE["source"],
+            "bundled_at": _DB_SOURCE["bundled_at"],
+            "cves": len(db.get("cves") or []),
+            "versions": len(db.get("bugs") or {})}
 
 
 def _dedupe_bugs(bugs: dict) -> dict:
@@ -482,8 +534,9 @@ def parse_fortios_version(meta: dict) -> dict:
         if ver_match:
             branch = f"{ver_match.group(1)}.{int(ver_match.group(2))}"
 
+    builds = _build_map()
     if not branch and build:
-        ver_from_build = BUILD_TO_VERSION.get(build, "")
+        ver_from_build = builds.get(build, "")
         if ver_from_build:
             parts = ver_from_build.split(".")
             branch = f"{parts[0]}.{parts[1]}"
@@ -495,7 +548,13 @@ def parse_fortios_version(meta: dict) -> dict:
     # 실측: 7.2.14(build 1899, 표에 없음) 장비가 활성 CVE 21건 + "7.2.1 로
     # 업그레이드하라"는 다운그레이드 권고를 받았다. 한 패치 더 최신인 장비가
     # 더 취약하다고 나온 셈이다(라운드 45).
-    exact_version = BUILD_TO_VERSION.get(build, "")
+    exact_version = builds.get(build, "")
+    # **설정 첫 줄에 패치 버전이 그대로 적혀 있으면 그것이 사실이다**
+    # (`FGT600E-7.2.8-FW-build1639-…`). 표에 없는 새 빌드라도 패치 레벨을 안다.
+    full = re.search(r"-v?(\d+)\.(\d+)\.(\d+)(?:-FW)?-build\d+", config_version, re.IGNORECASE)
+    if full:
+        exact_version = f"{int(full.group(1))}.{int(full.group(2))}.{int(full.group(3))}"
+        branch = branch or f"{int(full.group(1))}.{int(full.group(2))}"
     patch_known = bool(exact_version)
     if not exact_version and branch:
         exact_version = branch

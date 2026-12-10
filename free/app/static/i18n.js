@@ -448,8 +448,6 @@
     "Warning: {bad} of {all} rows are policy IDs this configuration does not have. If this file came from another device, use \"Clear usage data for this device\" and import the right one.": "경고: {all}행 중 {bad}행이 이 설정에 없는 정책 번호입니다. 다른 장비의 파일이라면 '이 장비의 사용량 데이터 지우기'로 지운 뒤 올바른 파일을 넣으세요.",
     "This will remove all {n} saved IP range(s) from {name}. The user/server distinction stops being judged for this device. Continue?": "{name}에 저장된 IP 대역 {n}개가 모두 지워집니다. 이 장비는 사용자/서버 구분을 더 이상 판정하지 않게 됩니다. 계속할까요?",
     "this device": "이 장비",
-    "DNS capture in use for this device.": "이 장비의 DNS 수집 결과를 쓰고 있습니다.",
-    "No DNS capture for this device — FQDN policies cannot be judged until you upload a dnsproxy dump or fetch it from the device.": "이 장비의 DNS 수집 결과가 없습니다 — dnsproxy 덤프를 올리거나 장비에서 가져와야 FQDN 정책을 판정할 수 있습니다.",
     "Snapshots are cleared when you switch devices — select them again to rebuild the timeline.": "장비를 바꾸면 스냅샷은 지워집니다 — 다시 선택해 타임라인을 만드세요.",
     "Type an IP range first, for example 10.10.0.0/16.": "IP 대역을 먼저 입력하세요. 예: 10.10.0.0/16",
     "{n} IP range(s) saved for this device.": "이 장비에 IP 대역 {n}개를 저장했습니다.",
@@ -500,7 +498,7 @@
     "the same for proxy policies": "프록시 정책용 사용량",
     "its user IP ranges, one CIDR or IP per line (labels and #, ;, ! or // comments are fine)": "그 장비의 사용자 IP 대역 — 한 줄에 하나 (라벨과 #, ;, !, // 주석 허용)",
     "Up to 50 devices and 50 MB per batch. Files matching no pattern are skipped, and SUMMARY.txt in the zip lists every device and everything skipped. Each device is analysed in isolation with your current thresholds — devices are never mixed into one workbook. FQDN policies need the single-device flow (they require a device connection).": "한 번에 장비 50대·50MB까지. 규칙에 안 맞는 파일은 건너뛰며, zip 안의 SUMMARY.txt가 모든 장비와 건너뛴 파일을 기록합니다. 각 장비는 현재 임계값으로 독립 분석되고 장비끼리 섞이지 않습니다. FQDN 정책은 장비 연결이 필요해 단일 장비 흐름을 쓰세요.",
-    "Collected: {p} policies, hit count / last used for {s}, {f} FQDN resolutions.": "수집 완료: 정책 {p}건, hit count/last used {s}건, FQDN 해석 {f}건.",
+    "Collected: {p} policies, hit count / last used for {s}.": "수집 완료: 정책 {p}건, hit count/last used {s}건.",
     "counted as Unknown below — set User IP ranges to judge them": "아래 '판정 불가'로 집계됨 — 사용자 IP 대역을 설정하면 판정됩니다",
     "Loaded for {n} policies in VDOM '{vdom}' only — policies in other VDOMs are judged without usage data.": "VDOM '{vdom}'의 정책 {n}건에만 로드됨 — 다른 VDOM 정책은 사용량 없이 판정됩니다.",
     "Validating selected configuration files.": "선택한 설정 파일을 확인하는 중입니다.",
@@ -545,7 +543,7 @@
     "all {n} enabled firewall policies checked": "활성 방화벽 정책 {n}건 모두 검사했습니다",
     "No actionable findings — run the assessment first.": "조치할 항목이 없습니다 — 먼저 판정을 실행하세요.",
     "No configuration loaded": "불러온 설정이 없습니다",
-    "Connect a device or import a config file to begin": "장비에 연결하거나 설정 파일을 올려서 시작하세요",
+    "Import a config file or connect a device to begin": "설정 파일을 올리거나 장비에 연결해서 시작하세요",
     "Copied": "복사됨",
     "Select manually": "직접 선택하세요",
     "Copy": "복사",
@@ -597,10 +595,97 @@
     // (FortiGate 객체 이름 탭 — Firewall AddrGrp·Service Custom 등 — 은 제품
     //  용어이므로 표 머리글과 같은 규칙으로 영어를 유지한다.)
     // 상단 상태바 칩 — 모든 화면에 항상 보인다
-    "Config": "설정",
+    "Config": "설정 파일",
     "Usage data": "사용량",
     "User ranges": "사용자 대역",
     "Assessed": "점검 완료",
+    /* 2026-11-23 첫 사용자 개선 — 단계 표시줄·'지금 할 일'·데모 장비 */
+    "Step 1 — the FortiGate configuration. Click to bring it in.":
+      "1단계 — FortiGate 설정. 누르면 가져오기 화면으로 갑니다.",
+    "Step 2 — hit count / last used per policy. Without it no policy can be called unused. Click to add it.":
+      "2단계 — 정책별 hit count / last used. 없으면 어떤 정책도 '미사용'으로 판정할 수 없습니다. 누르면 넣는 화면으로 갑니다.",
+    "Step 3 — your User IP ranges, to tell user traffic from server traffic. Click to enter them.":
+      "3단계 — 사용자 IP 대역. 사용자 트래픽과 서버 트래픽을 가르는 기준입니다. 누르면 입력 화면으로 갑니다.",
+    "Assessment done. Click to open the findings.":
+      "점검을 마쳤습니다. 누르면 점검 결과로 갑니다.",
+    "Step 4 — run the assessment. Click to run it now.":
+      "4단계 — 점검 실행. 누르면 바로 실행합니다.",
+    "Demo": "데모",
+    "Next step": "다음 할 일",
+    "This is the demo device — synthetic data bundled with APO.":
+      "지금 보는 것은 데모 장비입니다 — APO 에 들어 있는 합성 데이터입니다.",
+    "Look around freely; nothing here is from a real firewall. Remove it any time under Customers & devices.":
+      "자유롭게 둘러보세요. 실제 방화벽의 정보는 하나도 없습니다. 고객사 · 장비 화면에서 언제든 지울 수 있습니다.",
+    "Bring in your own firewall": "내 방화벽 가져오기",
+    "{n} of {total} policies could not be assessed":
+      "정책 {total}건 중 {n}건이 판정 불가입니다",
+    "User IP ranges are not set — APO needs them to tell user traffic from server traffic. Enter them and run the assessment again.":
+      "사용자 IP 대역이 설정되지 않았습니다 — 사용자 트래픽과 서버 트래픽을 가르는 데 필요합니다. 대역을 넣고 점검을 다시 실행하세요.",
+    "User IP ranges are not set": "사용자 IP 대역이 설정되지 않았습니다",
+    "APO needs them to tell user traffic from server traffic. Without them many policies come back as Cannot assess.":
+      "사용자 트래픽과 서버 트래픽을 가르는 데 필요합니다. 없으면 많은 정책이 '판정 불가'로 나옵니다.",
+    "User IP ranges changed since the last assessment": "마지막 점검 뒤에 사용자 IP 대역이 바뀌었습니다",
+    "The results below were judged with the previous ranges. Run the assessment again to apply the change.":
+      "아래 결과는 이전 대역으로 판정한 것입니다. 바뀐 대역을 반영하려면 점검을 다시 실행하세요.",
+    "Run the assessment again": "점검 다시 실행",
+    "Hit count / last used is not loaded": "hit count / last used 가 들어오지 않았습니다",
+    "Without per-policy usage history no policy can be called unused. Collect from the device or import the policy CSV — you can still run the assessment without it.":
+      "정책별 사용 이력이 없으면 어떤 정책도 '미사용'으로 판정할 수 없습니다. 장비에서 수집하거나 정책 CSV 를 넣으세요 — 없이도 점검은 실행할 수 있습니다.",
+    "Add usage data": "사용량 넣기",
+    "The usage data has no hit count or last-used values": "들어온 사용량에 hit count · last used 값이 없습니다",
+    "{n} rows matched this configuration, but none of them carries a value — the Hit Count and Last Used columns were probably off when the CSV was exported (or Bytes was picked instead of Hit Count). Turn them on and export again.":
+      "{n}행이 이 설정과 맞았지만 값이 든 행이 하나도 없습니다 — CSV 를 내보낼 때 Hit Count 와 Last Used 열이 꺼져 있었을 가능성이 큽니다(또는 Hit Count 대신 Bytes 를 골랐을 수 있습니다). 두 열을 켜고 다시 내보내세요.",
+    "See how to export it": "받는 법 보기",
+    "Done. Click to review or change it.": "완료. 누르면 다시 보거나 바꿀 수 있습니다.",
+    "Step 2 — the usage data loaded has no hit count or last-used values. Click to see how to export it.":
+      "2단계 — 들어온 사용량에 hit count · last used 값이 없습니다. 누르면 받는 법을 보여 줍니다.",
+    "User IP ranges changed since the last assessment. Click to run it again.":
+      "마지막 점검 뒤에 사용자 IP 대역이 바뀌었습니다. 누르면 다시 실행합니다.",
+    "no hit count / last used values": "hit count / last used 값 없음",
+    "Warning: the rows matched, but none carries a hit count or a last-used date. The Hit Count and Last Used columns were probably off when this was exported — turn them on and export again (see \"How to get this CSV from the FortiGate\").":
+      "경고: 행은 맞았지만 hit count 나 last used 값이 든 행이 하나도 없습니다. 내보낼 때 Hit Count 와 Last Used 열이 꺼져 있었을 가능성이 큽니다 — 두 열을 켜고 다시 내보내세요('FortiGate 에서 이 CSV 받는 법' 참조).",
+    "Another device was opened while the demo was loading, so the demo stopped. DEMO-FGT-01 may be only half loaded — remove it under Customers & devices.":
+      "데모를 불러오는 사이에 다른 장비가 열려 데모를 멈췄습니다. DEMO-FGT-01 이 반쯤만 들어왔을 수 있습니다 — 고객사 · 장비 화면에서 지우세요.",
+    "A configuration file is still loading — try again in a moment.":
+      "설정 파일을 불러오는 중입니다 — 잠시 뒤에 다시 시도하세요.",
+    "Limits these results": "결과를 제약하는 것",
+    "These results were judged without per-policy usage history, so no policy could be called unused. Collect from the device or import the policy CSV to add that.":
+      "이 결과는 정책별 사용 이력 없이 판정한 것이라 어떤 정책도 '미사용'으로 판정하지 못했습니다. 장비에서 수집하거나 정책 CSV 를 넣으면 그 판정이 더해집니다.",
+    "The demo usage data could not be loaded.": "데모 사용량을 불러오지 못했습니다.",
+    "How to get an API token on the FortiGate": "FortiGate 에서 API 토큰 받는 법",
+    "In the FortiGate GUI open System → Administrators → Create New → REST API Admin.":
+      "FortiGate GUI 에서 <strong>System → Administrators → Create New → REST API Admin</strong>(시스템 → 관리자 → 새로 만들기 → REST API 관리자)을 엽니다.",
+    "Give it a read-only administrator profile, and add this PC's address under Trusted Hosts.":
+      "<strong>읽기 전용</strong> 관리자 프로파일을 주고, <em>Trusted Hosts</em>(신뢰 호스트)에 이 PC 의 주소를 넣습니다.",
+    "Click OK and copy the API key — the device shows it only once.":
+      "<em>OK</em> 를 누르고 표시되는 <strong>API 키</strong>를 복사합니다 — 장비는 이 키를 한 번만 보여 줍니다.",
+    "Enter User IP ranges": "사용자 IP 대역 입력",
+    "Explore with the demo device": "데모 장비로 둘러보기",
+    "No config at hand? The demo loads a synthetic FortiGate (DEMO-FGT-01) bundled with APO and shows the Overview, Findings and Action Plan with results. Remove it any time under Customers & devices.":
+      "설정 파일이 아직 없나요? 데모는 APO 에 들어 있는 합성 FortiGate(DEMO-FGT-01)를 불러와 개요 · 점검 결과 · 조치 계획을 결과와 함께 보여 줍니다. 고객사 · 장비 화면에서 언제든 지울 수 있습니다.",
+    "Loading the demo device...": "데모 장비를 불러오는 중...",
+    "The demo device is not bundled in this build.": "이 빌드에는 데모 장비가 들어 있지 않습니다.",
+    "The demo device could not be loaded.": "데모 장비를 불러오지 못했습니다.",
+    "Unknown demo file.": "알 수 없는 데모 파일입니다.",
+    "Load the demo device": "데모 장비 불러오기",
+    "A synthetic FortiGate (DEMO-FGT-01) bundled with APO — delete it here when you are done.":
+      "APO 에 들어 있는 합성 FortiGate(DEMO-FGT-01)입니다 — 다 보면 여기서 지우세요.",
+    "{n} range(s) saved.": "대역 {n}개를 저장했습니다.",
+    "Saved with {name}.": "{name} 에 저장했습니다.",
+    "Fix or remove those lines, then press Next again.": "그 줄을 고치거나 지운 뒤 '다음'을 다시 누르세요.",
+    "Failed to save the ranges.": "대역을 저장하지 못했습니다.",
+    "Loaded earlier — {n} policies with hit count / last used":
+      "앞서 넣음 — hit count / last used 값이 있는 정책 {n}건",
+    "Unfinished registration from {when} ({name}).": "{when} 에 작성하던 등록이 있습니다 ({name}).",
+    "Unfinished registration from {when}.": "{when} 에 작성하던 등록이 있습니다.",
+    "Loaded earlier, but with no hit count / last used values":
+      "앞서 넣었지만 hit count / last used 값이 없습니다",
+    "Not yet": "아직",
+    "This screen fills in once a configuration is loaded.":
+      "이 화면은 설정을 불러오면 채워집니다.",
+    "Bring in your FortiGate configuration first — or use the demo device on the Overview to look around.":
+      "먼저 FortiGate 설정을 가져오세요 — 또는 개요 화면의 데모 장비로 둘러볼 수 있습니다.",
+    "Bring in data": "데이터 가져오기",
 
     "Action plan": "조치 계획",
     "Config Summary": "설정 요약",
@@ -774,10 +859,6 @@
       "이 {what}에 어느 장비의 것인지가 없습니다. APO는 지금 열려 있는 장비에만 입력을 적용합니다.",
     "That {what} was entered while a different device was open. Reopen the device you meant, then try again.":
       "다른 장비가 열려 있는 동안 들어온 {what}입니다. 원하는 장비를 다시 연 뒤 시도하세요.",
-    "No FQDN→IP entries recognized. The file has domains and IPs but not in a layout this parser recognizes — please send a few sample lines so it can be supported.":
-      "FQDN→IP 항목을 인식하지 못했습니다. 도메인과 IP는 있지만 APO가 아는 형식이 아닙니다 — 샘플 몇 줄을 보내 주시면 지원하겠습니다.",
-    "No FQDN→IP entries recognized. The file does not appear to contain FQDN entries. Run 'diagnose test application dnsproxy 6' (or 'diagnose firewall fqdn list') and save the full console output.":
-      "FQDN→IP 항목을 인식하지 못했습니다. FQDN 항목이 없는 파일로 보입니다. 'diagnose test application dnsproxy 6'(또는 'diagnose firewall fqdn list')을 실행해 콘솔 출력을 전부 저장하세요.",
     "Could not parse snapshot '{file}'.": "스냅샷 '{file}'을(를) 읽지 못했습니다.",
     "APO could not write to its device store in '{path}'. Windows blocks writes in Program Files and on some network shares. Move APO.exe to a folder you own (for example Documents\\APO) and start it again — your licence and devices live next to the program.":
       "APO가 '{path}'에 장비 보관소를 쓰지 못했습니다. 윈도우는 Program Files와 일부 네트워크 공유 폴더에 쓰는 것을 막습니다. APO.exe를 본인 소유 폴더(예: Documents\\APO)로 옮기고 다시 실행하세요 — 라이선스와 장비는 프로그램 옆에 저장됩니다.",
@@ -813,8 +894,8 @@
     "Load failed: {detail}": "불러오지 못했습니다: {detail}",
     "Apply failed: {detail}": "적용하지 못했습니다: {detail}",
     "Analysis failed: {detail}": "분석하지 못했습니다: {detail}",
-    "{n} policies have hit count / last used from the device.":
-      "정책 {n}건에 장비에서 가져온 사용 횟수·마지막 사용일이 있습니다.",
+    "{n} policies have hit count / last used loaded for this device.":
+      "정책 {n}건의 hit count / last used 가 이 장비에 들어와 있습니다.",
     "Download comparison (Excel)": "비교 결과 내려받기 (엑셀)",
     "Preparing download...": "내려받을 파일을 만드는 중...",
     "Select both baseline and target configuration files.":
@@ -837,7 +918,6 @@
     "Reset to profile defaults": "프로파일 기본값으로 되돌리기",
     "Save branding": "브랜딩 저장",
     "menus and descriptions only": "메뉴와 설명만 번역됩니다",
-    "config → CSV → ranges → FQDN, one step at a time": "설정 → CSV → 대역 → FQDN 순서로 한 단계씩",
     "Run the assessment on the Findings page to build a work list.": "'점검 결과' 화면에서 점검을 실행하면 작업 목록이 만들어집니다.",
     "Select two configuration files and run the analysis.": "설정 파일 두 개를 고르고 분석을 실행하세요.",
     "Real output, built from a bundled demo configuration.": "동봉된 데모 설정으로 만든 실제 산출물입니다.",
@@ -869,8 +949,6 @@
     "(unattributed)": "(귀속 불명)",
     "None of the policy IDs in this file exist in VDOM '{vdom}' of the loaded configuration. This usually means the CSV came from a different device or a different VDOM — nothing was imported.":
       "이 파일의 정책 번호가 불러온 설정의 VDOM '{vdom}' 에 하나도 없습니다. 대개 다른 장비 또는 다른 VDOM 의 CSV 라는 뜻입니다 — 아무것도 가져오지 않았습니다.",
-    "This device has multiple VDOMs and DNS resolution is per-VDOM — a single unscoped snapshot cannot be attributed to the right policies, so it is not used as reachability evidence. Policies with FQDN objects stay skipped (unproven), which is accurate.":
-      "이 장비에는 VDOM이 둘 이상 있고 DNS 해석은 VDOM마다 다릅니다 — 범위 없는 스냅샷 하나를 어느 정책의 것인지 귀속할 수 없어 도달불가 판정의 증거로 쓰지 않습니다. FQDN 객체가 든 정책은 '판정 보류(증명 안 됨)'로 남으며, 그것이 정확한 상태입니다.",
     "All {n} policies came out as severity 0 (\"Cannot assess\") because APO does not know which IP ranges are user networks, so there is nothing to verify yet. Set the User IP ranges first, then download the sample.":
       "정책 {n}건이 모두 등급 0(\"판정 불가\")으로 나왔습니다 — 어느 IP 대역이 사용자망인지 APO가 모르기 때문입니다. 아직 검증할 것이 없습니다. 사용자 IP 대역을 먼저 설정한 뒤 표본을 내려받으세요.",
     "This configuration has no policies to verify.":
@@ -1073,7 +1151,7 @@
     "no ranges": "대역 없음",
     "{n} device(s)": "장비 {n}대",
     "{d} device(s) registered, {c} customer(s).": "장비 {d}대 등록됨, 고객사 {c}곳.",
-    "Delete {name}? Its config, usage CSV, user ranges and FQDN capture are removed from this computer, along with the device identity APO confirmed for remediation — you will have to confirm the target again. This cannot be undone.": "{name}을(를) 삭제할까요? 이 컴퓨터에서 설정 원문·사용량 CSV·사용자 대역·FQDN 수집분이 함께 지워지고, 조치용으로 확인해 둔 장비 신원(시리얼)도 사라집니다 — 다시 등록하면 대상을 한 번 더 확인해야 합니다. 되돌릴 수 없습니다.",
+    "Delete {name}? Its config, usage CSV and user ranges are removed from this computer, along with the device identity APO confirmed for remediation — you will have to confirm the target again. This cannot be undone.": "{name}을(를) 삭제할까요? 이 컴퓨터에서 설정 원문·사용량 CSV·사용자 대역이 함께 지워지고, 조치용으로 확인해 둔 장비 신원(시리얼)도 사라집니다 — 다시 등록하면 대상을 한 번 더 확인해야 합니다. 되돌릴 수 없습니다.",
     "Delete {name}? Its devices stay registered — only the grouping is removed.": "{name}을(를) 삭제할까요? 장비는 등록된 채로 남고 묶음만 사라집니다.",
 
     // ── 장비 등록 마법사 ──
@@ -1086,10 +1164,19 @@
     "Choose config file": "설정 파일 선택",
     "Not registered yet": "아직 등록되지 않음",
     "Firewall Policy CSV": "방화벽 정책 CSV",
-    "FortiGate GUI → Policy & Objects → Firewall Policy → toolbar Export → CSV. The export contains the columns you are currently showing, so add Hit Count and Last Used to the view first.":
-        "FortiGate GUI → 정책 및 개체 → 방화벽 정책 → 상단 도구막대 <Export> → CSV. 내보내기에는 **지금 화면에 보이는 열만** 담기므로, 먼저 Hit Count 와 Last Used 열을 표시에 추가하세요.",
-    "No Export button? That button arrived in FortiOS 7.0.2. On older firmware you do not need this CSV — use Collect from device (reads the same numbers over the REST API), or paste CLI output on the Sources screen (diagnose firewall iprope show 100004 <policy id>).":
-        "Export 버튼이 없나요? 그 버튼은 **FortiOS 7.0.2** 에서 추가됐습니다. 그 이전 펌웨어에서는 이 CSV 가 필요 없습니다 — <장비에서 수집>을 쓰거나(REST API 로 같은 값을 읽습니다), 데이터 가져오기 화면에 CLI 출력을 붙여넣으세요 (diagnose firewall iprope show 100004 <정책 번호>).",
+    "How to get this CSV from the FortiGate": "FortiGate 에서 이 CSV 받는 법",
+    "Open Policy & Objects → Firewall Policy in the FortiGate GUI.":
+        "FortiGate GUI 에서 <strong>Policy &amp; Objects → Firewall Policy</strong>(정책 및 개체 → 방화벽 정책)를 엽니다.",
+    "Turn on the ID, Hit Count and Last Used columns — hover over the column header row and click the gear icon (Configure Table), or right-click the header, then tick all three and Apply.":
+        "<strong>ID</strong> · <strong>Hit Count</strong> · <strong>Last Used</strong> 세 열을 켭니다 — 열 머리글 줄에 마우스를 올리면 나타나는 톱니바퀴(<em>Configure Table</em>)를 누르거나 머리글을 오른쪽 클릭해, 세 항목을 체크하고 <em>Apply</em>.",
+    "Click Export in the toolbar above the list and choose CSV.":
+        "목록 위 도구막대의 <em>Export</em> 를 눌러 <strong>CSV</strong> 를 고릅니다.",
+    "The export holds only the columns currently shown. Without ID the rows may not match your policies; without Hit Count and Last Used no policy can be called unused.":
+        "내보내기에는 <strong>지금 화면에 보이는 열만</strong> 담깁니다. ID 가 없으면 행이 정책과 맞지 않을 수 있고, Hit Count 와 Last Used 가 없으면 어떤 정책도 '미사용'으로 판정할 수 없습니다.",
+    "Proxy Policy CSV: the same three steps on Policy & Objects → Proxy Policy.":
+        "프록시 정책 CSV: <strong>Policy &amp; Objects → Proxy Policy</strong>(프록시 정책)에서 같은 세 단계로 받습니다.",
+    "No Export button? That button arrived in FortiOS 7.0.2. On older firmware you do not need this CSV — use Collect from device (reads the same numbers over the REST API).":
+        "<strong>Export 버튼이 없나요?</strong> 그 버튼은 <strong>FortiOS 7.0.2</strong> 에서 추가됐습니다. 그 이전 펌웨어에서는 이 CSV 가 필요 없습니다 — <strong>장비에서 수집</strong>을 쓰세요(REST API 로 같은 값을 읽습니다).",
     "Choose FW Policy CSV": "방화벽 정책 CSV 선택",
     "Not added": "아직 넣지 않음",
     "optional": "선택",
@@ -1138,7 +1225,6 @@
 
     // ── Overview 진입 화면 — 준비물 3묶음 ──
     "Brought in above": "위에서 가져옴",
-    "config · hit count / last used · FQDN resolutions": "config · hit count / last used · FQDN 해석",
     "Device collection brings all three at once — with files, add the policy CSV beside the config.":
       "장비 수집은 셋을 한 번에 가져옵니다 — 파일이면 config 옆에 정책 CSV를 함께 넣으세요.",
     "Entered by hand": "직접 입력",
@@ -1158,11 +1244,93 @@
       "FortiGate REST API로 필요한 자료를 한 번에 가져옵니다 — 내보내기 파일을 준비할 필요가 없습니다.",
     "config — all policies and objects": "config — 정책과 객체 전체",
     "hit count / last used — per-policy usage history": "hit count / last used — 정책별 사용 이력",
-    "FQDN resolutions — the domain → IP answers the device has cached":
-      "FQDN 해석 — 장비가 캐시한 도메인 → IP",
     "A read-only API token is enough — this only reads and never changes the device. The token stays in memory and is never written to disk.":
       "읽기 전용 토큰이면 충분합니다 — 읽기만 하며 장비 설정을 바꾸지 않습니다. 토큰은 메모리에만 두고 디스크에 쓰지 않습니다.",
     "Import files": "파일로 가져오기",
+    "Choose how to bring in the device's configuration and usage history. Both ways give the same result.":
+      "장비 설정과 사용 이력을 어떤 방식으로 가져올지 고르세요. 어느 쪽이든 결과는 같습니다.",
+    "Upload files": "파일 업로드",
+    "The update server answered {n}. Try again later.": "업데이트 서버가 {n} 응답을 보냈습니다. 잠시 뒤 다시 시도하세요.",
+    "Could not copy {file} into the APO folder. Close other programs using it, or copy it there yourself and run it.":
+      "{file}을(를) APO 폴더에 복사하지 못했습니다. 그 파일을 쓰는 다른 프로그램을 닫거나, 직접 복사해 실행하세요.",
+    "Could not start the new version. Run it yourself from the APO folder.":
+      "새 버전을 시작하지 못했습니다. APO 폴더에서 직접 실행하세요.",
+    "{file} is missing from the updates folder — copy it next to apo-release.apomanifest.":
+      "업데이트 폴더에 {file}이(가) 없습니다 — apo-release.apomanifest 옆에 복사해 넣으세요.",
+    "{file} does not match its release file (SHA-256). Download it again.":
+      "{file}이(가) 배포 정보(SHA-256)와 맞지 않습니다. 다시 받으세요.",
+    "{file} could not be read — it may still be copying, or another program is using it. Try again in a moment.":
+      "{file}을(를) 읽을 수 없습니다 — 아직 복사 중이거나 다른 프로그램이 쓰고 있을 수 있습니다. 잠시 뒤 다시 해 보세요.",
+    "The release file in the updates folder is not valid — copy it again.":
+      "업데이트 폴더의 배포 정보 파일이 올바르지 않습니다 — 다시 복사하세요.",
+    "Update": "업데이트",
+    "Updates": "업데이트",
+    "Get updates from the internet": "인터넷에서 업데이트 받기",
+    "Check the updates folder again": "업데이트 폴더 다시 확인",
+    "Restart with the new version": "새 버전으로 다시 시작",
+    "Closed network: how to update": "폐쇄망에서 업데이트하는 법",
+    "On a PC with internet, press Get updates from the internet.": "인터넷이 되는 PC의 APO에서 '인터넷에서 업데이트 받기'를 누릅니다.",
+    "Copy the files in that PC's updates folder (its path shows in this spot on that PC) into the closed-network PC's updates folder (the path below, on the closed-network PC).": "그 PC의 <strong>updates</strong> 폴더(그 PC 화면의 이 자리에 경로가 나옵니다)에 있는 파일을 폐쇄망 PC의 updates 폴더(폐쇄망 PC 화면의 아래 경로)에 복사합니다.",
+    "Press Check the updates folder again — advisory data applies at once; a new version shows Restart with the new version.": "'업데이트 폴더 다시 확인'을 누릅니다 — 권고 데이터는 바로 적용되고, 새 버전이 있으면 '새 버전으로 다시 시작'이 나타납니다.",
+    "Updates folder:": "업데이트 폴더:",
+    "APO connects to the internet only when you press Get updates from the internet, and sends nothing. Every file is checked against APO's signature before use. Judgement rules and configuration syntax change only with a new APO version.": "APO는 '인터넷에서 업데이트 받기'를 누를 때만 인터넷에 접속하고, 아무것도 보내지 않습니다. 모든 파일은 APO 서명을 확인한 뒤에만 씁니다. 판정 규칙과 설정 문법은 새 APO 버전으로만 바뀝니다.",
+    "from the updates folder": "업데이트 폴더의 데이터",
+    "This is APO {current}": "지금 버전: APO {current}",
+    "APO {version} is ready in the updates folder.": "업데이트 폴더에 APO {version}이(가) 준비돼 있습니다.",
+    "It was released after your included updates ended ({date}) — exports will stay locked in it until you renew.": "이 버전은 포함된 업데이트 기간({date})이 끝난 뒤에 나왔습니다 — 갱신하기 전까지 이 버전에서는 내보내기가 잠깁니다.",
+    "Copy that file from the updates folder into the APO folder and run it to switch.": "updates 폴더의 그 파일을 APO 폴더에 복사해 실행하면 바뀝니다.",
+    "No newer version is in the updates folder.": "업데이트 폴더에 더 새 버전이 없습니다.",
+    "Advisory data updated.": "권고 데이터를 업데이트했습니다.",
+    "Advisory data is already the latest.": "권고 데이터는 이미 최신입니다.",
+    "APO {latest} downloaded.": "APO {latest}을(를) 받았습니다.",
+    "You have the latest version.": "최신 버전입니다.",
+    "Checked the updates folder.": "업데이트 폴더를 확인했습니다.",
+    "Checked the updates folder — no newer files were found.": "업데이트 폴더를 확인했습니다 — 더 새 파일이 없습니다.",
+    "This version was released after your included updates ended. Exports will stay locked in it until you renew. Switch anyway?": "이 버전은 포함된 업데이트 기간이 끝난 뒤에 나왔습니다. 갱신하기 전까지 이 버전에서는 내보내기가 잠깁니다. 그래도 바꿀까요?",
+    "APO {started} is starting in its own window and will open a new tab. You can close this tab.": "APO {started}을(를) 새 창으로 시작하고 새 탭을 엽니다. 이 탭은 닫아도 됩니다.",
+    "This is not an APO release file.": "APO 배포 파일이 아닙니다.",
+    "The release file's signature does not match — it was not published by APO or it was altered.": "배포 파일의 서명이 맞지 않습니다 — APO가 배포한 파일이 아니거나 바뀐 파일입니다.",
+    "The release file is damaged.": "배포 파일이 손상됐습니다.",
+    "Could not reach the update server. Check the internet connection, or copy the updates folder from a PC that has it.": "업데이트 서버에 연결하지 못했습니다. 인터넷 연결을 확인하거나, 업데이트를 받은 PC의 updates 폴더를 복사해 오세요.",
+    "The downloaded file did not match its signed release file. Nothing was changed — try again.": "받은 파일이 서명된 배포 정보와 맞지 않습니다. 아무것도 바꾸지 않았습니다 — 다시 시도하세요.",
+    "Could not save the new version on this PC.": "이 PC에 새 버전을 저장하지 못했습니다.",
+    "Restarting into a new version works only in the APO app (APO.exe).": "새 버전으로 다시 시작은 APO 앱(APO.exe)에서만 됩니다.",
+    "The copied file does not match its signed release file. Nothing was started.": "복사한 파일이 서명된 배포 정보와 맞지 않습니다. 아무것도 실행하지 않았습니다.",
+    "Advisory data as of": "권고 데이터 기준일",
+    "Get the latest advisory data": "최신 권고 데이터 받기",
+    "Check for a new APO version": "새 APO 버전 확인",
+    "downloaded — the app was built with data from {date}": "받은 데이터 — 앱에 들어 있던 데이터는 {date} 기준",
+    "built into this version of APO": "이 버전의 APO에 들어 있는 데이터",
+    "Updated. Run Analyze again to check this device against the new data.":
+      "업데이트했습니다. 새 데이터로 보려면 '분석'을 다시 누르세요.",
+    "You already have the latest advisory data.": "이미 최신 권고 데이터입니다.",
+    "Updated. The result below now uses the new data.": "업데이트했습니다. 아래 결과는 새 데이터로 다시 분석한 것입니다.",
+    "Downloading the latest advisory data...": "최신 권고 데이터를 받는 중...",
+    "Checking the file...": "파일을 확인하는 중...",
+    "Checking for a new version...": "새 버전을 확인하는 중...",
+    "APO {latest} is available (you have {current}).": "APO {latest}이(가) 나왔습니다 (지금 버전 {current}).",
+    "See what changed and download": "바뀐 점 보고 내려받기",
+    "You have the latest version ({current}).": "최신 버전입니다 ({current}).",
+    "Update failed": "업데이트하지 못했습니다",
+    "Version check failed": "버전을 확인하지 못했습니다",
+    "This is not an APO advisory data file.": "APO 권고 데이터 파일이 아닙니다.",
+    "The advisory data file's signature does not match — it was not published by APO or it was altered. Nothing was changed.":
+      "권고 데이터 파일의 서명이 맞지 않습니다 — APO가 배포한 파일이 아니거나 바뀐 파일입니다. 아무것도 바꾸지 않았습니다.",
+    "The advisory data file is damaged. Nothing was changed.": "권고 데이터 파일이 손상됐습니다. 아무것도 바꾸지 않았습니다.",
+    "Could not reach the update server. Check the internet connection.": "업데이트 서버에 연결하지 못했습니다. 인터넷 연결을 확인하세요.",
+    "Could not read the latest version. Try again later.": "최신 버전을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.",
+    "Could not save the advisory data on this PC.": "이 PC에 권고 데이터를 저장하지 못했습니다.",
+    "Choose the advisory data file (.apodata).": "권고 데이터 파일(.apodata)을 고르세요.",
+    "Could not reach APO. Check that the APO window is still open.": "APO에 연결하지 못했습니다. APO 창이 아직 열려 있는지 확인하세요.",
+    "config → CSV → ranges, one step at a time": "설정 → CSV → 대역 순서로 한 단계씩",
+    "Config file and policy CSV — works on any network, including closed ones":
+      "설정 파일과 정책 CSV — 폐쇄망을 포함해 어디서나 됩니다",
+    "Connect to the firewall": "방화벽에 직접 연결",
+    "REST API — when this PC can reach the device": "REST API — 이 PC에서 장비에 접속할 수 있을 때",
+    "Reads the configuration and hit count / last used over the FortiGate REST API in one step.":
+      "FortiGate REST API로 설정과 hit count / last used를 한 번에 읽어옵니다.",
+    "Configuration file (.conf / .txt)": "설정 파일 (.conf / .txt)",
+    "Usage CSV — hit count / last used": "사용 이력 CSV — hit count / last used",
     "Add the configuration first — the usage CSV is then attached to that device.":
       "설정 파일을 먼저 등록하세요 — 사용량 CSV는 그 장비에만 붙습니다.",
     "For air-gapped networks where the device cannot be reached directly. Export these from the device beforehand.":
@@ -1181,7 +1349,6 @@
     "Config File": "설정 파일",
     "Collect from device": "장비에서 수집",
     // stale 키 정리(v99): 마크업 원문과 한 글자라도 다르면 번역이 조용히 안 걸린다.
-    "or upload DNS cache dump": "또는 DNS 캐시 덤프 업로드",
     "Import from File": "파일에서 가져오기",
     "Add": "추가",
     "Setup": "준비",
@@ -1291,8 +1458,8 @@
       "불러온 설정이 없습니다. 설정 파일을 먼저 올리세요.",
     "Register a device first — upload its configuration file, then add that device's CSV.":
       "장비를 먼저 등록하세요 — 설정 파일을 올린 뒤 그 장비의 CSV를 넣습니다.",
-    "No hit count / last used rows were recognised in {files}. Export the policy list from the device (Policy & Objects, right-click the column header, Export to CSV) and pick that file.":
-      "{files}에서 hit count / last used 행을 하나도 읽지 못했습니다. 장비에서 정책 목록을 내보낸 파일(Policy & Objects → 컬럼 머리글 오른쪽 클릭 → Export to CSV)을 고르세요.",
+    "No policy rows could be read from {files}. The CSV needs the ID column plus Hit Count and Last Used: on the FortiGate turn those three columns on in the policy list (gear icon, Configure Table), then Export to CSV and pick that file.":
+      "{files}에서 정책 행을 하나도 읽지 못했습니다. CSV 에는 ID 열과 Hit Count · Last Used 열이 있어야 합니다 — FortiGate 정책 목록에서 세 열을 켠 뒤(톱니바퀴 → Configure Table) Export → CSV 로 받은 파일을 고르세요.",
     "None of the policy IDs in this file exist in the loaded configuration. This usually means the CSV came from a different device — nothing was imported.":
       "이 파일의 정책 번호가 지금 불러온 설정에 하나도 없습니다. 대개 다른 장비의 CSV라는 뜻입니다 — 아무것도 가져오지 않았습니다.",
     "No device is open, so that input has nowhere to go. Open the device first.":
@@ -1340,10 +1507,6 @@
     "Could not reach the device. Check the IP, port, and that REST API access is enabled.":
       "장비에 연결하지 못했습니다. IP와 포트, REST API 접근이 켜져 있는지 확인하세요.",
     "Could not reach the device.": "장비에 연결하지 못했습니다.",
-    "The device reported no resolved FQDN addresses. FQDN objects resolve only after they have been used.":
-      "장비가 해석된 FQDN 주소를 하나도 알려주지 않았습니다. FQDN 객체는 실제로 쓰인 뒤에야 해석됩니다.",
-    "dump file is required — output of 'diagnose test application dnsproxy 6'":
-      "덤프 파일이 필요합니다 — 'diagnose test application dnsproxy 6' 실행 결과",
     "Upload at least two config snapshots, oldest first.":
       "설정 스냅샷을 두 개 이상, 오래된 것부터 올리세요.",
     "At most 24 snapshots per timeline.": "타임라인 하나에 스냅샷은 24개까지입니다.",
@@ -1411,11 +1574,10 @@
     "Failed to save the IP ranges.": "IP 대역을 저장하지 못했습니다.",
     "Select at least one policy to export.": "내보낼 정책을 하나 이상 고르세요.",
     "Enter the device IP and API token.": "장비 IP와 API 토큰을 입력하세요.",
-    "Connecting and collecting (config, stats, FQDNs)...":
-      "연결해서 수집하는 중입니다 (설정 · 통계 · FQDN)...",
+    "Connecting and collecting (config, stats)...":
+      "연결해서 수집하는 중입니다 (설정 · 통계)...",
     "Parsing config...": "설정을 해석하는 중...",
     "Reading the dump...": "덤프를 읽는 중...",
-    "Fetching FQDN resolutions from the device...": "장비에서 FQDN 해석 결과를 가져오는 중...",
     "Select at least two snapshots (oldest first).":
       "스냅샷을 두 개 이상 고르세요 (오래된 것부터).",
     "Building the timeline...": "타임라인을 만드는 중...",
@@ -1479,6 +1641,21 @@
     "No policies match the selected criteria on this tab.":
       "이 탭에서 선택한 조건에 맞는 정책이 없습니다.",
     "No assessment yet.": "아직 판정하지 않았습니다.",
+    "Nothing to act on.": "조치할 항목이 없습니다.",
+    "Nothing to act on yet — some policies could not be judged.":
+      "아직 조치할 항목이 없습니다 — 판정하지 못한 정책이 있습니다.",
+    "Add your user IP ranges on the Findings page, then run the assessment again.":
+      "'점검 결과' 화면에서 사용자 IP 대역을 넣고 점검을 다시 실행하세요.",
+    "APO cannot tell whether these are user or server traffic even with your ranges — for example IPv6-only policies or empty address groups. They are listed as Unknown on the Findings page; review them by hand.":
+      "대역을 넣었는데도 사용자 통신인지 서버 통신인지 가르지 못한 정책입니다 — 예: IPv6 전용 정책, 빈 주소 그룹. '점검 결과' 화면에 '판정 불가'로 나오니 직접 확인하세요.",
+    "Your inputs changed after this assessment. Run it again on the Findings page.":
+      "점검 뒤에 입력이 바뀌었습니다. '점검 결과' 화면에서 다시 실행하세요.",
+    "counted as Unknown below — run the assessment again to apply your changes":
+      "아래 '판정 불가'로 집계됨 — 바뀐 입력을 반영하려면 점검을 다시 실행하세요",
+    "counted as Unknown below — APO cannot tell these apart; review them by hand":
+      "아래 '판정 불가'로 집계됨 — APO가 가르지 못한 정책이니 직접 확인하세요",
+    "The assessment found no policy that needs a change on this device.":
+      "점검 결과 이 장비에서 바꿔야 할 정책을 찾지 못했습니다.",
     "No comparison result yet.": "아직 비교 결과가 없습니다.",
     "Load a FortiGate config file.": "FortiGate 설정 파일을 올리세요.",
     "Import GUI policy CSV to merge Last Used, Hit Count, and Status.":
@@ -1494,9 +1671,10 @@
     // ── 표 필터 · 탭 ───────────────────────────────────────────────
     "Disabled only": "비활성 정책만",
     "Last Used > 1 year": "Last Used 1년 초과",
+    "Last Used > {n} days": "Last Used {n}일 초과",
     "Expired schedule": "스케줄 만료",
     "No ticket ID": "티켓 ID 없음",
-    "Removal candidate": "삭제 후보",
+    "Disabled or expired": "비활성·만료",
     "Search within the current tab...": "현재 탭에서 검색...",
     "CIDR (e.g. 198.51.100.0/24)": "CIDR (예: 198.51.100.0/24)",
     "API access token": "API 액세스 토큰",
@@ -1508,10 +1686,6 @@
       "심각도 1 · 2 · 7은 IP 대역 없이도 판정합니다. 대역을 넣으면 전체 등급을 판정할 수 있습니다.",
     "A policy is listed here only when a single always-on policy above it provably matches every packet it could match (source, destination, service, and interfaces all contained) — so it never takes effect. Conservative static analysis: policies using geography / ISDB / user objects or negation are skipped, not guessed. Routing and NAT are not considered.":
       "위쪽에 있는 '항상 켜진' 정책 하나가 이 정책이 받을 수 있는 <strong>모든 패킷을 이미 가져간다는 것이 증명될 때만</strong> 여기에 올립니다(출발지 · 목적지 · 서비스 · 인터페이스가 모두 포함되는 경우) — 그래서 이 정책은 한 번도 동작하지 않습니다. 판정은 보수적으로 합니다: 지역(geography) · ISDB · 사용자 객체나 부정 조건을 쓰는 정책은 추측하지 않고 건너뜁니다. 라우팅과 NAT는 고려하지 않습니다.",
-    "Include FQDN policies — fetch from connected device":
-      "FQDN 정책까지 판정 — 연결된 장비에서 가져오기",
-    "If you collected from the device, FQDN resolutions are already included. Otherwise fetch them from a connected device, or upload the output of diagnose test application dnsproxy 6. Either way the results are re-classified automatically and marked \"DNS capture\" (provable as of capture time).":
-      "장비에서 수집했다면 FQDN 해석 결과가 이미 들어 있습니다. 아니라면 연결된 장비에서 가져오거나, <code>diagnose test application dnsproxy 6</code> 실행 결과를 올리세요. 어느 쪽이든 자동으로 다시 판정하고 \"DNS capture\"로 표시합니다(수집한 그 시점까지만 증명됩니다).",
     "Active CVEs": "해당 CVE",
     "Fixes Available in Newer Versions": "상위 버전에서 해결된 항목",
     "Known Issues in Current Version": "현재 버전의 알려진 문제",
@@ -1578,13 +1752,9 @@
       "활성 방화벽 정책 {total}건 중 {n}건을 검사했습니다. {skipped}건은 객체를 오프라인에서 환원할 수 없어 건너뛰었습니다. 프록시 정책은 이 검사 대상이 아닙니다.",
     "All {n} enabled firewall policies assessed. Proxy policies are outside this check.":
       "활성 방화벽 정책 {n}건을 모두 검사했습니다. 프록시 정책은 이 검사 대상이 아닙니다.",
-    "FQDN resolutions": "FQDN 해석",
-    "Captured {when} — FQDN findings are provable as of that time, not indefinitely.":
-      "{when}에 수집했습니다 — FQDN 판정은 그 시점까지만 증명되고 그 이후는 보장하지 않습니다.",
     "Fix": "해결하기",
     "{done} of {total} done": "{total}건 중 {done}건 완료",
     "(unnamed)": "(이름 없음)",
-    "proof: DNS capture": "근거: DNS 수집분",
     "No command for this action.": "이 조치에는 명령이 없습니다.",
     "Expand menu": "메뉴 펼치기",
     "Collapse menu": "메뉴 접기",
@@ -1625,16 +1795,12 @@
       "장비의 전체 설정을 올리세요(<code>.conf</code> / <code>.txt</code>). 이걸로 장비가 등록되고, 이후에 넣는 자료는 모두 이 장비에 붙습니다.",
     "Adds hit count / last used per firewall policy. Without it no policy can be called unused — severity 1/2/7 still work, the disuse axis does not.":
       "방화벽 정책별 <strong>hit count / last used</strong>가 들어옵니다. 이게 없으면 어떤 정책도 '미사용'이라고 말할 수 없습니다 — 심각도 1 · 2 · 7은 그대로 판정되지만 미사용 축은 판정되지 않습니다.",
-    "FortiGate GUI → Policy & Objects → Firewall Policy → right-click the column header → Export to CSV.":
-      "FortiGate GUI → Policy &amp; Objects → Firewall Policy → 컬럼 머리글에서 오른쪽 클릭 → <em>Export to CSV</em>.",
     "Only for devices that use proxy policies. If this device has none, just click Next — nothing is lost.":
       "프록시 정책을 쓰는 장비만 해당합니다. <strong>이 장비에 프록시 정책이 없으면 그냥 '다음'을 누르세요</strong> — 빠지는 것은 없습니다.",
     "One per line. CIDR (10.10.0.0/16), device notation (10.10.0.0 255.255.0.0), a range (10.0.0.1-10.0.0.100) or a single IP all work. A trailing label and # comments are fine.":
       "한 줄에 하나씩 적습니다. CIDR(<code>10.10.0.0/16</code>), 넷마스크 표기(<code>10.10.0.0 255.255.0.0</code>), 범위(<code>10.0.0.1-10.0.0.100</code>), 단일 IP 모두 됩니다. 뒤에 붙인 라벨과 <code>#</code> 주석은 그대로 두어도 됩니다.",
     "These ranges are saved with this device. Another device you register keeps its own — a head office and a branch rarely share the same user segments.":
       "이 대역은 이 장비에 저장됩니다. 다른 장비를 등록하면 그 장비는 자기 대역을 따로 갖습니다 — 본사와 지사가 같은 사용자 대역을 쓰는 경우는 드뭅니다.",
-    "Lets policies that use FQDN address objects be judged. Findings from this are marked DNS capture — provable as of capture time, not indefinitely.":
-      "FQDN 주소 객체를 쓰는 정책까지 판정할 수 있게 됩니다. 이걸로 나온 판정에는 <em>DNS capture</em> 표시가 붙습니다 — 수집한 그 시점까지만 증명되고 그 이후는 보장하지 않습니다.",
     "Don't have it yet? Save & close keeps what you entered so you can come back after collecting it.":
       "아직 없나요? <strong>임시 저장하고 닫기</strong>를 누르면 지금까지 입력한 것이 남아 있어, 자료를 모은 뒤 이어서 할 수 있습니다.",
 
@@ -1684,8 +1850,6 @@
       "정책은 그대로 두되, 그 접근에 결재 기록이 남도록 변경 티켓을 만드세요",
     "① AD/DNS/LDAP authentication service + Hit > 0② Server - Server + within 2 years + no ticket ID③ Server - Server + Hit ≥ 50④ A configured infrastructure or management object is included":
       "① AD/DNS/LDAP 인증 서비스 + Hit &gt; 0<br>② Server - Server + 2년 이내 + 티켓 ID 없음<br>③ Server - Server + Hit ≥ 50<br>④ 설정해 둔 인프라 또는 관리 객체가 포함됨",
-    "※ Without User IP ranges configured, traffic type (Server/User) cannot be determined — Severity 1, 2, and 7 can still be assessed without IP ranges":
-      "※ 사용자 IP 대역을 설정하지 않으면 트래픽 종류(Server/User)를 구분할 수 없습니다 — <strong>심각도 1 · 2 · 7은 IP 대역 없이도 판정합니다</strong>",
     "※ The periods written in this table are the default thresholds. The line above shows what this session actually uses, and each policy's Reason column shows the threshold applied to that policy.":
       "※ 이 표에 적힌 기간은 <strong>기본 임계값</strong>입니다. 지금 실제로 쓰는 값은 바로 위 줄에 있고, 정책마다 Reason 칸에 그 정책에 적용된 임계값이 적힙니다.",
 

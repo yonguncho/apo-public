@@ -22,7 +22,7 @@
   --text:     #e8ecf4;
   --text-strong: #f4f7fb;
   --muted:    #aab3c5;
-  --faint:    #6b7488;
+  --faint:    #8a93a8;   /* 2026-11-23: #6b7488 은 카드 위 대비 3.9:1 — 보조 설명이 안 읽혔다 */
 
   /* ── 타입 스케일 ── 일곱 단계로 고정. 즉흥적인 크기를 만들지 않는다. */
   --t-display: 28px;
@@ -30,8 +30,8 @@
   --t-title:   19px;
   --t-head:    14px;
   --t-body:    13px;
-  --t-cap:     11.5px;
-  --t-micro:   10.5px;
+  --t-cap:     12px;
+  --t-micro:   11.5px;
 
   /* Semantic — 심각도 축 */
   --red:    #f43f5e;  --red-bg:    #3a1119;
@@ -84,7 +84,7 @@ html[data-theme="light"] {
   --text:     #29303c;
   --text-strong: #161a22;
   --muted:    #525c6e;
-  --faint:    #8b93a3;
+  --faint:    #687083;   /* 2026-11-23: 흰 배경 대비 3.2:1 → 4.9:1 */
 
   --red:    #e11d48;  --red-bg:    #fde7ec;
   --orange: #ea580c;  --orange-bg: #ffedd5;

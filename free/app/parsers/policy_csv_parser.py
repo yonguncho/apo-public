@@ -21,15 +21,29 @@ except (OverflowError, ValueError):
 
 
 class PolicyStatsCsvParser:
+    # **순서가 곧 우선순위다 — 집합(set)으로 두지 말 것.**
+    #
+    # 예전에는 집합이었고 `_build_header_map` 이 "먼저 걸린 별칭"을 썼다. 집합의
+    # 순회 순서는 실행마다 다르므로(해시 시드), CSV 에 후보 열이 둘 이상 있으면
+    # **같은 파일이 실행마다 다르게 읽혔다**. 실측(2026-11-23): 머리글이
+    # `ID,Name,Bytes,Packets,Hit Count,Last Used` 일 때 여섯 번 중 다섯 번은
+    # Packets(77)가, 한 번은 Hit Count(5)가 hit_count 로 들어갔다 — "Hit Count 와
+    # Last Used 열을 켜라"는 안내를 따르다 Packets 까지 켠 사용자에게 걸린다.
+    # 사용량이 달라지면 미사용 판정이 달라진다.
+    #
+    # 앞에 둘수록 정확한 이름이다: FortiGate GUI 가 실제로 쓰는 머리글 → 흔한
+    # 변형 → 뜻이 느슨한 대체(packets·count·# 등). 느슨한 대체는 **정확한 열이
+    # 없을 때만** 쓰인다(예전 동작을 그대로 남긴다 — 그런 CSV 를 쓰던 사람의
+    # 판정이 이 변경으로 바뀌지 않게).
     COLUMN_ALIASES = {
-        "policy_id": {"id", "policy id", "policyid", "#", "no", "no.", "seq", "seq#",
-                      "sequence", "policy_id", "rule id", "rule_id"},
-        "hit_count": {"hit count", "hitcount", "hits", "hit", "count",
-                      "packets", "pkts", "traffic count"},
-        "last_used": {"last used", "lastused", "last hit", "lasthit",
-                      "last access", "last_used", "last_hit"},
-        "status":    {"status", "enabled", "state"},
-        "name":      {"policy", "name", "policy name", "rule name", "rulename"},
+        "policy_id": ("policy id", "policyid", "policy_id", "id", "rule id", "rule_id",
+                      "#", "no", "no.", "seq", "seq#", "sequence"),
+        "hit_count": ("hit count", "hitcount", "hits", "hit", "traffic count",
+                      "count", "packets", "pkts"),
+        "last_used": ("last used", "lastused", "last_used", "last hit", "lasthit",
+                      "last_hit", "last access"),
+        "status":    ("status", "state", "enabled"),
+        "name":      ("name", "policy name", "rule name", "rulename", "policy"),
     }
 
     def parse_text(self, text: str) -> dict[str, dict[str, Any]]:
@@ -113,9 +127,18 @@ class PolicyStatsCsvParser:
         if header and row.get(header) not in (None, ""):
             return self._canonical_id(str(row[header]))
 
-        name_header = header_map.get("name")
-        if name_header:
-            name_value = str(row.get(name_header, "")).strip()
+        # ID 열이 없으면 이름 끝의 "(번호)" 에서 찾는다. **이름 구실을 하는 열을
+        # 전부** 본다 — `Name` 과 `Policy` 가 함께 있을 때 번호가 `Policy` 쪽
+        # ("web (12)")에만 붙어 있을 수 있다. 별칭에 우선순위를 준 뒤로는
+        # header_map 이 `Name` 하나만 가리켜, 그런 CSV 가 한 줄도 안 읽히게
+        # 됐다(재비판 R10 — 그 전에는 해시 시드에 따라 절반만 읽혔다).
+        name_aliases = {self._norm(a) for a in self.COLUMN_ALIASES["name"]}
+        first = header_map.get("name")
+        candidates = ([first] if first else []) + [
+            h for h in row.keys()
+            if h is not None and h != first and self._norm(h) in name_aliases]
+        for name_header in candidates:
+            name_value = str(row.get(name_header, "") or "").strip()
             match = re.search(r"\((\d+)\)\s*$", name_value)
             if match:
                 # 형제 분기도 **같은 정규화**를 지나야 한다. 여기만 빠져 있어,

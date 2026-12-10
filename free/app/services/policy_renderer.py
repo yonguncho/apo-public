@@ -196,7 +196,7 @@ def build_view_model(parsed: dict[str, Any], runtime_stats: dict[str, dict[str, 
     service_custom_map = _index_by_key(parsed.get("firewall_service_custom", []), "name")
     service_group_map = _index_by_key(parsed.get("firewall_service_group", []), "name")
 
-    return {
+    view = {
         "meta": {
             **parsed.get("meta", {}),
             # **경고를 meta 에도 싣는다.** 최상위에만 있으면 화면의 장비 정보
@@ -285,6 +285,28 @@ def build_view_model(parsed: dict[str, Any], runtime_stats: dict[str, dict[str, 
         "system_interface": parsed.get("system_interface", []),
         "parse_warnings": parsed.get("parse_warnings", []),
     }
+    _attach_engine_facts(view, parsed)
+    return view
+
+
+def _attach_engine_facts(view: dict[str, Any], parsed: dict[str, Any]) -> None:
+    """표의 필터가 쓸 **엔진이 읽은 사실**을 정책 행에 싣는다.
+
+    화면이 Last Used 와 스케줄 만료를 제 방식으로 다시 계산했더니 판정과 갈렸다
+    (2026-12-09 Jayden 지적 — 'Last Used 1년 초과' 0건): 날짜 형식(`20240711`,
+    일/월 순서)을 다르게 읽고, onetime 스케줄의 실제 종료일을 모르고, Hit=0 인
+    정책을 휴면에서 뺐다. 같은 것을 두 곳에서 계산하지 않는다 — 엔진의 함수로
+    한 번 읽어 값으로 넘긴다(`feedback_fix_all_display_paths_together`).
+    판정 입력(normalize 화이트리스트)·워크북 열에는 없는 필드라 골든 불변."""
+    from .severity_engine import _parse_date, _schedule_end, onetime_schedule_map
+    onetime = onetime_schedule_map(parsed)
+    for key in ("firewall_policy", "firewall_proxy_policy"):
+        for row in view.get(key) or []:
+            lu = _parse_date(row.get("last_used"))
+            row["last_used_date"] = lu.isoformat() if lu else None
+            end, src = _schedule_end(row, onetime, row.get("schedule"))
+            row["schedule_end"] = end.isoformat() if end else None
+            row["schedule_end_source"] = src            # "config"(onetime 객체) / "name"(YYMMDD) / ""
 
 
 def _render_policy(

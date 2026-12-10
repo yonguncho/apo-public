@@ -77,7 +77,58 @@
   const state = {
     config: null, findings: null, reach: null,
     usage: 0, usageVdom: "", ranges: 0, profile: null, license: null,
+    /* 판정 뒤에 대역이 바뀌었다 = 화면의 결과는 옛 대역으로 판정한 것. */
+    stale: false,
   };
+
+  /* ── '지금 할 일'의 규칙 — 상태만 받는 순수 함수 ─────────────────
+     칩 강조·개요 배너·주 버튼이 **같은 판단**을 쓰게 한 곳에 둔다. DOM 을
+     만지지 않으므로 tests/test_first_run_guidance.py 가 node 로 실행해
+     상태표 전체를 검증한다(문자열 비교로는 규칙이 틀려도 통과했다 — R1). */
+  function usageOk(s) {
+    return s.usage > 0 && (s.usageUsable == null ? s.usage : s.usageUsable) > 0;
+  }
+  /* 맨 위로 올릴 빠진 근거 하나(없으면 ""). unknown = 판정 불가 정책 수.
+     점검 전에는 칩 순서(사용량 → 사용자 대역), 점검 뒤에는 할 일 먼저. */
+  function nextGap(s, unknown) {
+    if (!s.config) return "";
+    if (s.findings && s.stale) return "stale";
+    if (s.usage && !usageOk(s)) return "usage-empty";
+    if (s.findings) {
+      /* 점검 뒤: 사용자가 지금 고칠 수 있는 대역이, 구할 수 없을 수도 있는
+         사용량보다 먼저다. 순서를 칩대로 두었더니 사용량이 없는 장비에서는
+         '판정 불가 N건 — 대역 입력'이 제약 배너 뒤에 묻혀, 같은 상태가 사용량
+         유무에 따라 할 일이었다가 아니었다가 했다(재비판 R3). */
+      if (!s.ranges && unknown > 0) return "ranges";
+      return s.usage ? "" : "usage";
+    }
+    if (!s.usage) return "usage";
+    if (!s.ranges) return "ranges";
+    return "";
+  }
+  /* 그 빠진 근거가 **해야 할 일**인가, **알고 있을 제약**인가. 점검을 이미
+     돌린 뒤의 '사용량 없음'은 제약이다 — 사용량을 구할 수 없는 사용자(구형
+     펌웨어·수집 불가)에게 끝없이 "다음 할 일"이라고 하면, 칩은 끝났다는데
+     배너는 안 끝났다고 하고 '조치 계획 열기'는 영영 초록이 되지 않는다
+     (재비판 R2). 나머지는 사용자가 지금 고칠 수 있는 일이다. */
+  function gapIsAction(s, gap) {
+    return !!gap && !(gap === "usage" && s.findings);
+  }
+  /* 어느 칩이 '다음'인가 — 배너와 **같은 판단**에서 나온다. */
+  function nextChipId(s, unknown) {
+    if (!s.config) return "stChipConfig";
+    const gap = nextGap(s, unknown);
+    if (gapIsAction(s, gap)) {
+      return gap === "stale" ? "stChipAssessed"
+        : gap === "ranges" ? "stChipRanges" : "stChipUsage";
+    }
+    return s.findings ? "" : "stChipAssessed";
+  }
+  /* 화면에 초록 주 버튼은 하나. 배너가 할 일을 들고 있으면 배너 것이다. */
+  function primaryButton(s, gap) {
+    if (gapIsAction(s, gap)) return "banner";
+    return s.findings ? "ovPlanBtn" : "ovRunBtn";
+  }
   /* 완료 체크는 장비별로 따로 기억한다. 키를 공유하면 A장비에서 3·7·12번을
      체크한 컨설턴트가 B장비를 열었을 때 3·7·12번이 이미 완료로 그어져 있다 —
      정책 번호는 어느 장비에나 있는 정수라 반드시 충돌한다(재비판). */
@@ -94,8 +145,34 @@
                     ipref: "iprefView", customers: "customersView",
                     settings: "settingsView", reference: "referenceView" };
 
+  /* 설정이 있어야 의미가 있는 화면. 변경 비교·감사 증적은 자기 파일을 따로
+     받으므로 여기 없다. */
+  const NEEDS_CONFIG = ["severity", "remediation", "ipref"];
+  let curView = "overview";
+  /* 사이드바 흐림과 공통 안내를 상태에 맞춘다 — 화면이 바뀔 때와 상태가
+     바뀔 때 둘 다 불린다(한쪽에서만 부르면 설정을 올린 뒤에도 안내가 남는다).
+     흐려도 **눌린다**: 잠그면 '고장'과 '아직'을 구분할 수 없고, 대역 입력처럼
+     미리 들어가 볼 이유가 있는 화면도 있다. */
+  function syncNoConfig() {
+    const noCfg = !state.config;
+    document.querySelectorAll(".side-item[data-view]").forEach((b) => {
+      const v = b.getAttribute("data-view");
+      const waiting = (NEEDS_CONFIG.indexOf(v) >= 0 && noCfg)
+        || (v === "remediation" && !state.findings);
+      b.classList.toggle("is-waiting", waiting);
+    });
+    /* 보관소를 못 읽는 상태에서는 띄우지 않는다 — "설정을 가져오세요, 또는
+       데모로" 는 '비었다'는 말인데 그때 사실은 '못 읽었다'이고, 개요의 데모
+       버튼도 오류 문구로 바뀌어 없다(재비판 R1). */
+    $("noConfigNote")?.classList.toggle(
+      "hidden", !(noCfg && !state.storeError && NEEDS_CONFIG.indexOf(curView) >= 0));
+    document.body.classList.toggle("has-config", !noCfg);
+  }
+
   function setView(mode) {
     if (VIEWS.indexOf(mode) < 0) mode = "overview";
+    curView = mode;
+    syncNoConfig();
     document.querySelectorAll(".page-view").forEach((v) => v.classList.add("hidden"));
     $(SECTION[mode])?.classList.remove("hidden");
     /* 하위 항목(data-fnd-goto가 있는 것)은 상위 항목과 같은 data-view를 갖는다.
@@ -116,6 +193,37 @@
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
   // 상단 nav 클릭은 app.js가 처리하고 window.APO.setView로 위임한다(리스너 중복 방지).
+  /* ── 가져오기 방식 탭 ──────────────────────────────────────────
+     한 번에 한 방식만 보인다. 기본은 파일 업로드 — 방화벽에 직접 붙을 수 없는
+     환경이 더 많다(2026-11-24 Jayden). 고른 탭은 이 브라우저에 기억해 두고,
+     저장소를 못 써도(시크릿 창) 화면은 그대로 동작한다. */
+  const SRC_MODES = ["file", "api"];
+  function srcMode(saved) { return SRC_MODES.indexOf(saved) >= 0 ? saved : "file"; }
+  function setSrc(mode, remember) {
+    mode = srcMode(mode);
+    document.querySelectorAll(".src-tab[data-src]").forEach((b) => {
+      const on = b.getAttribute("data-src") === mode;
+      b.classList.toggle("is-active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+      b.tabIndex = on ? 0 : -1;
+    });
+    document.querySelectorAll("[data-src-panel]").forEach((p) =>
+      p.classList.toggle("hidden", p.getAttribute("data-src-panel") !== mode));
+    if (remember !== false) { try { localStorage.setItem("apo.srcMode", mode); } catch (_) {} }
+  }
+  document.querySelectorAll(".src-tab[data-src]").forEach((b) => {
+    b.addEventListener("click", () => setSrc(b.getAttribute("data-src")));
+    // 탭 목록의 관례: 좌우 화살표로 옮긴다
+    b.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const next = b.getAttribute("data-src") === "file" ? "api" : "file";
+      setSrc(next); document.querySelector(`.src-tab[data-src="${next}"]`)?.focus();
+      e.preventDefault();
+    });
+  });
+  { let saved = ""; try { saved = localStorage.getItem("apo.srcMode") || ""; } catch (_) {}
+    setSrc(saved, false); }
+
   function wireGoto(el) {
     el.addEventListener("click", () => {
       // data-sev가 있으면 등급 필터까지 걸어야 한다. 화면만 바꾸면 "Critical 2"를
@@ -128,6 +236,22 @@
       setView(el.getAttribute("data-goto"));
       const sub = el.getAttribute("data-fnd-goto");
       if (sub) setFnd(sub);
+      /* 화면 맨 위가 아니라 **그 일을 하는 자리**로 데려간다 — 칩 ②를 눌러도
+         CSV 버튼이 접힌 선 아래였고, '대역 입력'을 눌러도 포커스가 어디에도
+         없었다(재비판 R1). setView 의 맨 위 스크롤이 먼저 시작되므로 한 박자
+         뒤에 덮어쓴다. */
+      const scrollTo = el.getAttribute("data-scroll");
+      const focusOn = el.getAttribute("data-focus");
+      if (scrollTo || focusOn) {
+        setTimeout(() => {
+          /* 목적지가 접힌 방식 탭 안에 있으면 그 탭부터 연다 — 숨은 요소로는
+             스크롤되지 않는다. */
+          const inPanel = (scrollTo ? $(scrollTo) : $(focusOn))?.closest("[data-src-panel]");
+          if (inPanel) setSrc(inPanel.getAttribute("data-src-panel"));
+          if (scrollTo) $(scrollTo)?.scrollIntoView({ block: "center" });
+          if (focusOn) $(focusOn)?.focus({ preventScroll: !!scrollTo });
+        }, 60);
+      }
     });
   }
   document.querySelectorAll("[data-goto]").forEach(wireGoto);
@@ -144,10 +268,31 @@
      유지했다. Unreachable 지표를 눌렀는데 Policy findings 탭이 열려 있으면,
      방금 클릭한 그 수치가 보이지 않는 화면에 도착한다. */
   function setFnd(key) {
+    /* 강조는 점검 결과 화면에 있을 때만 — 다른 화면에서 불리면(판정 실패가
+       탭을 정책 판정으로 돌릴 때) 사이드바에 두 곳이 함께 켜졌다(재비판 R12).
+       그 화면에 들어올 때 setView 가 보이는 패널을 보고 칠한다. */
     document.querySelectorAll(".side-subitem").forEach((t) =>
-      t.classList.toggle("active", t.getAttribute("data-fnd-goto") === key));
+      t.classList.toggle("active", curView === "severity"
+        && t.getAttribute("data-fnd-goto") === key));
     document.querySelectorAll("[data-fnd-panel]").forEach((p) =>
       p.classList.toggle("hidden", p.getAttribute("data-fnd-panel") !== key));
+    curFnd = key;
+    syncRangeCard();
+  }
+  /* 사용자 대역 카드는 정책 판정의 준비물이라 다른 탭에서는 접는다 — **단, 그
+     탭에 보여 줄 것이 있을 때만.** 이 카드에는 '점검 실행'과 진행·실패 문구도
+     들어 있다. 무조건 접었더니 점검 전의 '가려진 정책' 탭이 제목만 남은 빈
+     화면이 됐다(재비판 R10: FQDN 칩이 그 빈 화면에 도착했다). 가려진 정책
+     카드는 판정이 없거나 결과가 0건이면 스스로 숨는다 — 그때는 이 카드가
+     그 탭의 유일한 내용이다. 권고 탭은 자기 분석 카드가 늘 있다. */
+  let curFnd = "policies";
+  function syncRangeCard() {
+    const card = $("sevRangeCard");
+    if (!card) return;
+    const reach = $("sevReachCard");
+    const reachShown = !!reach && reach.style.display !== "none";
+    const hide = curFnd === "advisory" || (curFnd === "unreachable" && reachShown);
+    card.classList.toggle("hidden", hide);
   }
 
   /* ── 상태 바 ─────────────────────────────────────────────────── */
@@ -165,7 +310,7 @@
     if (!state.config) {
       $("stDevice").textContent = t("No configuration loaded");
       $("stDeviceSub").textContent =
-        t("Connect a device or import a config file to begin");
+        t("Import a config file or connect a device to begin");
     } else {
       const name = meta.hostname || state.config.filename || t("Unnamed device");
       /* 고객사를 함께 말한다. 여러 고객사를 다루는 도구에서 'DEMO-FGT-01' 만
@@ -182,11 +327,43 @@
       if (state.config.source) bits.push(sourceText(state.config.source));
       $("stDeviceSub").textContent = bits.join(" · ");
     }
+    syncNoConfig();
     chip($("stChipConfig"), !!state.config);
-    chip($("stChipUsage"), state.usage > 0, state.config && !state.usage);
+    /* 행은 있는데 값이 없는 사용량(열을 끈 CSV)은 초록이 아니다 — 근거
+       패널은 경고하는데 칩만 ✓ 였다(재비판 R1). */
+    chip($("stChipUsage"), usageOk(state), state.config && !usageOk(state));
     chip($("stChipRanges"), state.ranges > 0, state.config && !state.ranges);
-    chip($("stChipFqdn"), !!state.reach?.fqdn_captured_at);
-    chip($("stChipAssessed"), !!state.findings);
+    chip($("stChipAssessed"), !!state.findings && !state.stale,
+         !!state.findings && state.stale);
+    /* **지금 할 단계 하나만 강조한다.** 칩 다섯이 같은 무게로 놓여 있으면
+       처음 온 사람은 어느 것부터인지 모른다. 판정이 끝나면 강조를 끈다 —
+       그 뒤의 노란 칩은 '빠진 근거'이지 '다음 할 일'이 아니다. */
+    const nextId = nextChipId(state, unknownCount(allPolicies()));
+    ["stChipConfig", "stChipUsage", "stChipRanges",
+     "stChipAssessed"].forEach((id) =>
+      $(id)?.classList.toggle("is-next", id === nextId));
+    /* 툴팁은 HTML 의 title 속성이라 번역 통로가 닿지 않았다 — 여기서 쓴다. */
+    /* 끝난 단계가 계속 '눌러서 가져오세요'라고 하면 안 된다(재비판 R1). */
+    const tip = (id, text) => {
+      const el = $(id);
+      if (el) el.title = el.classList.contains("is-on")
+        ? t("Done. Click to review or change it.") : text;
+    };
+    tip("stChipConfig", t("Step 1 — the FortiGate configuration. Click to bring it in."));
+    tip("stChipUsage", state.usage > 0 && !usageOk(state)
+      ? t("Step 2 — the usage data loaded has no hit count or last-used values. Click to see how to export it.")
+      : t("Step 2 — hit count / last used per policy. Without it no policy can be called unused. Click to add it."));
+    tip("stChipRanges", t("Step 3 — your User IP ranges, to tell user traffic from server traffic. Click to enter them."));
+    /* 4단계 라벨은 상태를 따라간다 — 아직 안 돌렸는데 '점검 완료'라고 적혀
+       있으면 회색이어도 끝난 것처럼 읽힌다. data-i18n 을 달지 않고 여기서
+       쓴다(언어 전환 때도 renderStatus 가 다시 불린다). */
+    if ($("stChipAssessed")) $("stChipAssessed").textContent =
+      state.findings && !state.stale ? t("Assessed") : t("Run assessment");
+    if ($("stChipAssessed")) $("stChipAssessed").title = !state.findings
+      ? t("Step 4 — run the assessment. Click to run it now.")
+      : state.stale
+        ? t("User IP ranges changed since the last assessment. Click to run it again.")
+        : t("Assessment done. Click to open the findings.");
     $("stProfile").textContent = state.profile
       ? t("Criteria: {name}", { name: state.profile }) : "";
     /* 조회에 실패하면 state.license가 null로 남는다. else가 없으면 Settings에
@@ -246,12 +423,15 @@
        '장비를 연결하거나 설정 파일을 가져오세요'를 띄우면, 사용자는 데이터가
        사라졌다고 판단한다(라운드 41). 그 오해의 대가는 복구 가능한 파일을
        지우는 것이다. */
+    /* 오류 문구는 **자기 자리**(#ovStoreErr)에 쓴다. 환영 화면의 innerHTML 을
+       갈아 끼웠더니 오류가 풀려도 복원되지 않아, 그 세션에서는 데모 버튼이
+       영영 사라졌다(재비판 R1·R2 관찰, B-94). */
+    $("ovStoreErr")?.classList.toggle("hidden", !state.storeError);
     if (state.storeError) {
-      $("ovEmpty").classList.remove("hidden");
+      $("ovEmpty").classList.add("hidden");
       $("ovContent").classList.add("hidden");
-      const e = $("ovEmpty");
-      e.innerHTML = `<div class="ov-empty-title">${esc(t("APO could not read its saved devices"))}</div>`
-        + `<div class="ov-empty-sub">${esc(state.storeError)}</div>`;
+      if ($("ovStoreErrTitle")) $("ovStoreErrTitle").textContent = t("APO could not read its saved devices");
+      if ($("ovStoreErrText")) $("ovStoreErrText").textContent = state.storeError;
       return;
     }
     const has = !!state.config;
@@ -268,6 +448,7 @@
       : t("Configuration loaded. Run the assessment to see findings.");
 
     const pols = allPolicies();
+    renderNext(pols);
     $("ovMetricPolicies").textContent = state.config.policies ?? (pols.length || "—");
     $("ovMetricPoliciesNote").textContent = sourceText(state.config.source);
 
@@ -294,7 +475,7 @@
        적고, 무엇을 하면 판정되는지 알려 준다(라운드 45). */
     $("ovMetricUnknownNote").textContent = !state.findings
       ? t("run the assessment to see this")
-      : unknown ? t("counted as Unknown below — set User IP ranges to judge them")
+      : unknown ? t(UNJUDGED_NOTE[unjudgedAdvice(state)])
                 : t("every policy was judged");
     $("ovMetricUnreachable").textContent = state.reach ? (state.reach.unreachable || []).length : "—";
     // "provably" 라고만 적으면 전수 검사한 것처럼 읽힌다. 실제로는 FQDN·지역·
@@ -345,7 +526,9 @@
           <span class="ov-action-bar"><i style="width:${(byAction[k] / max) * 100}%"></i></span>
           <span class="ov-action-count">${byAction[k]}</span></div>`).join("")
       || `<div class="ov-gap-text" style="padding:10px 8px">${
-            esc(t("No actionable findings — run the assessment first."))}</div>`;
+            esc(t(!state.findings ? "No actionable findings — run the assessment first."
+                  : unknown > 0 ? "Nothing to act on yet — some policies could not be judged."
+                  : "Nothing to act on."))}</div>`;
     $("ovActions").querySelectorAll("[data-goto]").forEach((el) =>
       el.addEventListener("click", () => setView("remediation")));
 
@@ -385,16 +568,124 @@
     el.addEventListener("click", () => drillToSeverity(Number(el.getAttribute("data-sev"))));
   }
 
+  /* 데모 장비 = 번들 설정의 hostname. 실제 장비가 이 이름일 일은 없고,
+     저장소에서 다시 열어도(파일명은 바뀔 수 있다) hostname 은 남는다. */
+  const DEMO_HOSTNAME = "DEMO-FGT-01";
+
+  function unknownCount(pols) {
+    return pols.filter((p) => (p.urgency ?? 0) === 0).length;
+  }
+
+  /* **빠진 근거 하나를 맨 위로 올린다.** 근거 충족도 목록의 한 줄이 아니라 이
+     화면의 '지금 할 일'이다. 어느 것을 올릴지는 nextGap 이 정하고, renderGaps
+     는 올라간 그 줄을 건너뛴다 — 같은 곳으로 가는 버튼이 한 화면에 둘이 되지
+     않게(한 조건, 한 곳). */
+  function renderNext(pols) {
+    const box = $("ovNext");
+    if (!box) return;
+    const parts = [];
+    if ((state.config?.meta?.hostname || "") === DEMO_HOSTNAME) {
+      parts.push(`<div class="ov-next is-info"><span class="ov-next-tag">${esc(t("Demo"))}</span>
+        <div class="ov-next-body"><div class="ov-next-title">${
+          esc(t("This is the demo device — synthetic data bundled with APO."))}</div>
+          <div class="ov-next-text">${
+          esc(t("Look around freely; nothing here is from a real firewall. "
+                + "Remove it any time under Customers & devices."))}</div></div>
+        <button type="button" class="secondary-btn ov-next-act" data-goto="customers">${
+          esc(t("Customers & devices"))}</button>
+        <button type="button" class="secondary-btn ov-next-act" data-goto="analysis">${
+          esc(t("Bring in your own firewall"))}</button></div>`);
+    }
+    /* 업데이트 폴더에 새 버전이 준비돼 있다 — 공용 알림(state.notice)과 따로 둔다.
+       그 자리는 설정·판정이 올 때마다 지워져, 새 버전 소식이 장비를 여는 순간
+       사라졌고 빨간 오류 모양으로 보였다(2026-12-01). */
+    if (state.updateReady) {
+      parts.push(`<div class="ov-next is-info"><span class="ov-next-tag">${esc(t("Update"))}</span>
+        <div class="ov-next-body"><div class="ov-next-title">${
+          esc(t("APO {version} is ready in the updates folder.", { version: state.updateReady }))}</div></div>
+        <button type="button" class="secondary-btn ov-next-act" data-goto="settings" data-scroll="updatesPanel">${
+          esc(t("Updates"))}</button></div>`);
+    }
+    /* 데모 로더 등이 남긴 알림 — 다음 설정·판정이 오면 지워진다. */
+    if (state.notice) {
+      parts.push(`<div class="ov-next is-error" role="alert"><div class="ov-next-body">
+        <div class="ov-next-title">${esc(state.notice)}</div></div></div>`);
+    }
+    const unknown = unknownCount(pols);
+    const gap = nextGap(state, unknown);
+    const act = gapIsAction(state, gap);
+    const banner = (title, text, btn, attrs) =>
+      `<div class="ov-next is-warn"><span class="ov-next-tag">${
+          esc(act ? t("Next step") : t("Limits these results"))}</span>
+        <div class="ov-next-body"><div class="ov-next-title">${esc(title)}</div>
+          <div class="ov-next-text">${esc(text)}</div></div>
+        <button type="button" class="${act ? "primary-btn" : "secondary-btn"} ov-next-act" ${attrs}>${esc(btn)}</button></div>`;
+    if (gap === "stale") {
+      parts.push(banner(
+        t("User IP ranges changed since the last assessment"),
+        t("The results below were judged with the previous ranges. Run the assessment again to apply the change."),
+        t("Run the assessment again"), 'data-rerun="1"'));
+    } else if (gap === "usage") {
+      parts.push(banner(
+        t("Hit count / last used is not loaded"),
+        state.findings
+          ? t("These results were judged without per-policy usage history, so no policy "
+              + "could be called unused. Collect from the device or import the policy CSV to add that.")
+          : t("Without per-policy usage history no policy can be called unused. "
+              + "Collect from the device or import the policy CSV — you can still run the assessment without it."),
+        t("Add usage data"), 'data-goto="analysis" data-scroll="csvHowto"'));
+    } else if (gap === "usage-empty") {
+      parts.push(banner(
+        t("The usage data has no hit count or last-used values"),
+        t("{n} rows matched this configuration, but none of them carries a value — "
+          + "the Hit Count and Last Used columns were probably off when the CSV was exported "
+          + "(or Bytes was picked instead of Hit Count). Turn them on and export again.", { n: state.usage }),
+        t("See how to export it"), 'data-goto="analysis" data-scroll="csvHowto"'));
+    } else if (gap === "ranges") {
+      parts.push(banner(
+        state.findings
+          ? t("{n} of {total} policies could not be assessed", { n: unknown, total: pols.length })
+          : t("User IP ranges are not set"),
+        state.findings
+          ? t("User IP ranges are not set — APO needs them to tell user traffic from "
+              + "server traffic. Enter them and run the assessment again.")
+          : t("APO needs them to tell user traffic from server traffic. "
+              + "Without them many policies come back as Cannot assess."),
+        t("Enter User IP ranges"),
+        'data-goto="severity" data-fnd-goto="policies" data-focus="sevRangeInput"'));
+    }
+    box.innerHTML = parts.join("");
+    box.querySelectorAll("[data-goto]").forEach(wireGoto);
+    box.querySelector("[data-rerun]")?.addEventListener(
+      "click", () => $("ovRunBtn")?.click());
+    /* **화면에 초록 주 버튼은 하나.** 판정 전에는 '점검 실행', 끝나면
+       '조치 계획 열기'가 다음 단계다 — 끝난 뒤에도 실행 버튼이 초록이면
+       "또 눌러야 하나"로 읽힌다. 위 배너가 먼저 할 일을 들고 있으면 머리줄
+       버튼은 둘 다 보조로 물러난다. */
+    const primary = primaryButton(state, gap);
+    ["ovRunBtn", "ovPlanBtn"].forEach((id) => {
+      const b = $(id);
+      if (!b) return;
+      b.classList.toggle("primary-btn", id === primary);
+      b.classList.toggle("secondary-btn", id !== primary);
+    });
+  }
+
   /* 근거의 한계를 결과와 같은 위계로 보여준다 — 무엇이 빠졌고 그래서 무엇을
      판정하지 못했는지 말하지 않으면, 읽는 사람이 수치를 실제보다 확정적으로 읽는다. */
   function renderGaps(pols) {
     const g = [];
-    const unknown = pols.filter((p) => (p.urgency ?? 0) === 0).length;
+    const unknown = unknownCount(pols);
+    /* 맨 위 '지금 할 일'로 올라간 줄은 여기서 그리지 않는다(renderNext). */
+    const hoisted = nextGap(state, unknown);
+    const usageRow = (html) => {
+      if (hoisted !== "usage" && hoisted !== "usage-empty") g.push(html);
+    };
     /* **값이 하나도 없으면 초록이면 안 된다.** 8라운드에 전체 등급으로
        가드를 걸었는데 그것은 다른 축이라 한 번도 안 탔고, 탔더라도 `ok()`
        라 초록 체크가 그대로였다 — 이 패널은 아이콘으로 훑는 자리다
        (9라운드 F5). 사용량 축의 사실로 판단하고 경고로 렌더한다. */
-    g.push(state.usage && !state.usageUsable
+    usageRow(state.usage && !state.usageUsable
       ? warn(t("Hit count / last used has no values"),
              t("{n} rows matched this configuration, but none of them carry a "
                + "hit count or a last-used date — check that you picked the "
@@ -423,14 +714,14 @@
              t("No per-policy usage history is loaded, so no policy can be called "
                + "unused. Collect from the device or import the policy CSV."),
              "analysis"));
-    g.push(state.ranges
+    if (hoisted !== "ranges") g.push(state.ranges
       ? ok(t("User IP ranges"),
            t("{n} range(s) set — server and user traffic can be told apart.",
              { n: state.ranges }))
       : warn(t("User IP ranges not set"), unknown
           ? t("{n} policies cannot be assessed without knowing which ranges "
               + "belong to users.", { n: unknown })
-          : t("Needed to tell server traffic from user traffic."), "severity"));
+          : t("Needed to tell server traffic from user traffic."), "severity", "policies"));
     if (state.reach) {
       const skipped = (state.reach.skipped || []).length;
       g.push(skipped
@@ -443,12 +734,6 @@
         : ok(t("Unreachable check coverage"),
              t("All {n} enabled firewall policies assessed. Proxy policies are "
                + "outside this check.", { n: state.reach.checked })));
-      if (state.reach.fqdn_captured_at) {
-        g.push(ok(t("FQDN resolutions"),
-                  t("Captured {when} — FQDN findings are provable as of that "
-                    + "time, not indefinitely.",
-                    { when: state.reach.fqdn_captured_at })));
-      }
     }
     $("ovGaps").innerHTML = g.join("");
     // 정적 마크업의 [data-goto]와 똑같은 처리를 쓴다 — 여기만 따로 구현하면
@@ -583,11 +868,52 @@
     return groups;
   }
 
+  /* 판정 불가가 남았을 때 무엇을 하라고 할 것인가 — 무엇이 빠졌는지에 달렸다.
+       stale : 판정 뒤에 입력이 바뀌었다 → 다시 실행(지금 결과는 낡았다)
+       ranges: 대역이 없다 → 대역을 넣는다
+       manual: 대역이 있는데도 못 가른다(IPv6 전용 정책·빈 주소 그룹) → 사람이 본다
+     대역을 이미 넣은 사람에게 "대역을 넣으세요"는 할 수 없는 지시다(재비판 R13).
+     "이유는 정책마다 적혀 있다"고도 하지 않는다 — 그 칸의 문장이 바로 "대역을
+     먼저 넣으세요"다(재비판 R14, 서버 사유 문구는 판정변화라 승인 대상 B-97). */
+  function unjudgedAdvice(s) {
+    if (s.stale) return "stale";
+    return s.ranges ? "manual" : "ranges";
+  }
+  const UNJUDGED_NOTE = {
+    stale: "counted as Unknown below — run the assessment again to apply your changes",
+    ranges: "counted as Unknown below — set User IP ranges to judge them",
+    manual: "counted as Unknown below — APO cannot tell these apart; review them by hand",
+  };
+  function syncUnjudgedAdvice() {
+    const a = unjudgedAdvice(state);
+    document.querySelectorAll("#apUnjudged [data-advice]").forEach((el) =>
+      el.classList.toggle("hidden", el.getAttribute("data-advice") !== a));
+  }
+
+  /* 판정 불가(urgency 0) 건수 — 개요의 '판정 불가' 숫자와 같은 기준이다. */
+  function unjudgedCount() {
+    return allPolicies().filter((p) => (p.urgency ?? 0) === 0).length;
+  }
+
   function renderActionPlan() {
     const groups = planGroups();
     const empty = !groups.length;
-    $("apEmpty").classList.toggle("hidden", !empty);
+    /* '판정하지 않았다'와 '판정했는데 조치할 것이 없다'는 다른 말이다 — 깨끗한
+       장비를 점검한 사람에게 "아직 판정하지 않았습니다"라고 했다(재비판 R11). */
+    const assessed = !!state.findings;
+    /* 셋째 경우: 판정은 돌렸지만 **판정하지 못한** 정책이 있다. 그것을 '바꿀
+       정책이 없다'고 하면 개요의 "N건이 판정 불가"와 정면으로 어긋난다 —
+       대역을 안 넣은 첫 사용자가 정확히 이 경우다(재비판 R12). */
+    const unjudged = assessed && unjudgedCount() > 0;
+    $("apEmpty").classList.toggle("hidden", !empty || assessed);
+    $("apNone")?.classList.toggle("hidden", !empty || !assessed || unjudged);
+    $("apUnjudged")?.classList.toggle("hidden", !empty || !unjudged);
+    syncUnjudgedAdvice();
     $("apGroups").classList.toggle("hidden", empty);
+    /* 판정이 없으면 내보낼 것도 없다 — 라이선스가 있는 사용자에게는 눌러도
+       아무 일도 일어나지 않는 버튼이었다(재비판 R10). 판정은 있고 조치 항목만
+       0건이면 워크북은 나온다. */
+    $("apExportBtn")?.classList.toggle("hidden", !assessed);
     // 숨기기만 하면 이전 장비의 행이 DOM에 남는다 — MSP는 한 세션에서 여러
     // 고객 장비를 연다. 남은 마크업이 다른 고객 것으로 보일 여지를 없앤다.
     if (empty) { $("apGroups").innerHTML = ""; $("apProgress").textContent = ""; return; }
@@ -605,7 +931,7 @@
             <span class="ap-row-id">${p.vdom ? esc(p.vdom) : ""}#${esc(p.policy_id)}</span>
             <div>
               <div class="ap-row-name">${esc(p.name || t("(unnamed)"))}</div>
-              <div class="ap-row-reason">${esc(p.reason || "")}${p.proof === "capture" ? " · proof: DNS capture" : ""}</div>
+              <div class="ap-row-reason">${esc(p.reason || "")}</div>
               ${cmd ? `<div class="ap-cli">${esc(cmd)}</div>`
                     : `<div class="ap-nocli">${esc(t(NEXT_STEP[g.name]
                         || "No command for this action."))}</div>`}
@@ -643,6 +969,14 @@
   }
 
   $("apResetBtn")?.addEventListener("click", () => { done.clear(); saveDone(); renderActionPlan(); });
+  /* '점검' 칩은 상태에 따라 하는 일이 다르다 — 설정이 없으면 가져오기로,
+     아직 안 돌렸으면 **개요의 실행 버튼과 같은 동작**(버튼을 눌러 준다 —
+     실행 경로를 두 벌로 만들지 않는다), 끝났으면 결과로. */
+  $("stChipAssessed")?.addEventListener("click", () => {
+    if (!state.config) { setView("analysis"); return; }
+    if (!state.findings || state.stale) { $("ovRunBtn")?.click(); return; }
+    setView("severity"); setFnd("policies");
+  });
   $("ovRunBtn")?.addEventListener("click", () => {
     setView("severity"); setFnd("policies"); $("sevClassifyBtn")?.click();
     /* FortiOS 권고 분석도 함께 돈다 — '점검 실행' 후 '판정 완료' 칩이
@@ -658,7 +992,8 @@
     document.body.classList.toggle("side-collapsed", collapsed);
     const b = $("sideCollapseBtn");
     if (b) { b.textContent = collapsed ? "»" : "«";
-             b.title = collapsed ? t("Expand menu") : t("Collapse menu"); }
+             b.title = collapsed ? t("Expand menu") : t("Collapse menu");
+             b.setAttribute("aria-label", b.title); }
   }
   try { applySide(localStorage.getItem(SIDE_KEY) === "1"); } catch (_) {}
   $("sideCollapseBtn")?.addEventListener("click", () => {
@@ -680,6 +1015,10 @@
     // 어긋나 박스가 다시 화면 밖으로 넘친다.
     const reserve = Math.max(0, Math.round(sideEl.getBoundingClientRect().top));
     sideEl.style.maxHeight = `calc(100vh - ${reserve}px)`;
+    /* 내용 높이로만 두면 메뉴가 끝나는 곳에서 배경·경계선도 끝나 화면
+       중간에서 사이드바가 '끊긴' 것처럼 보였다(2026-11-23). 같은 측정값으로
+       바닥까지 채운다 — max 와 같은 값이라 넘치지 않는다. */
+    sideEl.style.minHeight = `calc(100vh - ${reserve}px)`;
   }
   /* 스크롤마다 곧바로 부르면 읽기(getBoundingClientRect)와 쓰기(inline style)가
      번갈아 일어나 매 이벤트에서 강제 레이아웃이 발생한다. 프레임당 한 번으로 묶는다. */
@@ -691,6 +1030,12 @@
   };
   sizeSide();
   window.addEventListener("resize", sizeSideSoon);
+  /* 상태 밴드 높이는 창 크기 말고도 변한다(칩 줄바꿈·언어 전환). 낡은 값으로
+     minHeight 를 잡으면 사이드바 바닥이 그만큼 화면 밖으로 나간다(재비판 R1). */
+  try {
+    const band = document.querySelector(".statusbar");
+    if (band && window.ResizeObserver) new ResizeObserver(sizeSideSoon).observe(band);
+  } catch (_) { /* 구형 브라우저 — resize/scroll 로만 잰다 */ }
   window.addEventListener("scroll", sizeSideSoon, { passive: true });
 
   $("setLicenseBtn")?.addEventListener("click", () => $("licenseModal")?.classList.remove("hidden"));
@@ -698,8 +1043,9 @@
      수집 카드의 첫 입력에 포커스를 주고, 파일 가져오기는 파일 선택창을 바로 연다. */
   /* preventScroll — setView의 smooth 스크롤과 focus의 즉시 스크롤이 경합해
      화면이 덜컥거렸다. 스크롤은 setView가, 포커스는 여기가 맡는다. */
-  $("ovStartCollect")?.addEventListener("click", () => $("collIp")?.focus({ preventScroll: true }));
-  $("ovStartUpload")?.addEventListener("click", () => $("configFile")?.click());
+  $("ovStartCollect")?.addEventListener("click", () => {
+    setSrc("api"); $("collIp")?.focus({ preventScroll: true }); });
+  $("ovStartUpload")?.addEventListener("click", () => { setSrc("file"); $("configFile")?.click(); });
 
   /* ── 테마 ── 저장된 값은 <head>의 인라인 스크립트가 첫 페인트 전에 적용한다.
      여기서는 버튼 상태 표시와 클릭 배선만 맡는다. */
@@ -727,6 +1073,9 @@
   /* ── app.js가 부르는 훅 ───────────────────────────────────────── */
   window.APO = {
     setView,
+    /* 점검 결과의 하위 탭. 점검을 시작하는 쪽은 정책 판정 탭으로 데려와야
+       진행·실패 문구가 보인다. */
+    setFnd,
     /* 지금 열린 장비의 고객사. app.js 가 장비를 채택할 때(adoptDeviceSession)
        한 번만 알려 주고, 상단 상태바가 그것을 쓴다. */
     onCustomer(name) {
@@ -735,6 +1084,8 @@
     },
     onConfig(info) {
       state.config = info; state.findings = null; state.reach = null;
+      state.stale = false; state.notice = "";
+      setTimeout(syncRangeCard, 0);
       /* 서버가 준 설정 해시로 기억을 가른다. hostname은 공장 기본값
          "FortiGate"로 남은 장비가 흔해 서로 다른 고객 장비가 한 키를 공유하고,
          장비 수집 경로에는 filename 자체가 없다. */
@@ -749,7 +1100,8 @@
        기존 결과도 여전히 유효하고, 그때 지우면 멀쩡한 분석을 날리게 된다.
        config 자체는 건드리지 않는다(곧 onConfig가 새 값으로 덮는다). */
     onStale() {
-      state.findings = null; state.reach = null;
+      state.findings = null; state.reach = null; state.stale = false;
+      setTimeout(syncRangeCard, 0);   // 결과 카드가 숨겨진 뒤의 모습으로
       /* 사용량 데이터도 이 설정에 딸린 것이라 같이 버린다. 바로 뒤에 onConfig →
          onUsage가 새 값으로 덮으므로 실제로는 깜빡임도 없다.
          반대로 user IP 대역은 분석가의 환경 설정이지 이 설정 파일의 속성이
@@ -760,15 +1112,31 @@
     onStoreError(msg) { state.storeError = msg || ""; renderOverview(); },
     onUsage(n, vdom, usable) {
       state.usage = n || 0;
+      if (n) state.notice = "";   // 알림이 말하던 문제가 풀렸다
       // 행 수와 **값이 있는 행 수**는 다르다(app.js `_statsUsable` 주석).
       state.usageUsable = (usable === undefined) ? (n || 0) : (usable || 0);
       /* 통계가 한 VDOM 것이면 그 사실을 화면도 말한다(라운드 56) */
       state.usageVdom = vdom || "";
       renderStatus(); renderOverview();
     },
-    onRanges(n)    { state.ranges = n || 0; renderStatus(); renderOverview(); },
+    /* **판정 뒤에 대역이 바뀌면 화면의 결과는 낡은 것이다.** 대역 저장은
+       재판정을 하지 않는다. 표시가 없으면 '대역을 넣고 다시 실행하세요'를
+       반만 따른 사용자에게 화면이 "끝났다, 조치 계획을 여세요"라고 말한다.
+       낡았는지는 app.js 가 **점검에 쓴 대역 목록과 지금 목록을 견줘** 알려
+       준다(apoRangesStale). 첫 판은 여기서 개수로 견줬다 — 화면이 대역 칩을
+       비우기만 해도(파일 고르는 중·업로드 실패) 낡았다고 했고, 같은 개수로
+       바꾸면 놓쳤다(재비판 R2). */
+    onRanges(n, stale) { state.ranges = n || 0;
+                     state.stale = !!stale && !!state.findings;
+                     renderStatus(); renderOverview(); syncUnjudgedAdvice(); },
+    /* 개요에 남길 한 줄 알림(빈 문자열이면 지운다). */
+    onNotice(msg)  { state.notice = msg || ""; renderOverview(); },
+    /* 업데이트 폴더에 준비된 새 버전(없으면 빈 값) — 설정·판정이 와도 지우지 않는다. */
+    onUpdateReady(version) { state.updateReady = version || ""; renderOverview(); },
     onFindings(d)  { state.findings = d; state.reach = d?.reachability || null;
-                     renderStatus(); renderOverview(); renderActionPlan(); },
+                     state.stale = false; state.notice = "";
+                     renderStatus(); renderOverview(); renderActionPlan();
+                     syncRangeCard(); },
     // 라이선스 등록 직후 — 다시 물어보고 헤더/Settings 표시를 갱신한다.
     async onLicense() {
       try { state.license = await (await fetch("/api/license/status")).json(); } catch (_) {}
@@ -782,6 +1150,9 @@
   document.addEventListener("apo:lang-changed", () => {
     try { renderStatus(); renderOverview(); renderActionPlan(); }
     catch (_) { /* 부팅 전이면 아래 초기화가 곧 그린다 */ }
+    /* 접기 버튼의 툴팁도 지금 언어로 — 한 번만 쓰고 말아, 전환 직후에는 옛
+       언어였다(B-94). */
+    try { applySide(document.body.classList.contains("side-collapsed")); } catch (_) {}
   });
 
   /* ── 초기화 ──────────────────────────────────────────────────── */

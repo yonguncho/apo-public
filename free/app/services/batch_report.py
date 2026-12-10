@@ -589,7 +589,7 @@ def build_batch_zip(files: list, *, engine_ctx: dict, profile: dict,
                   for p in view.get("firewall_policy", [])]
             px = [{**p, **evaluate_severity(p, _ctx_d)}
                   for p in view.get("firewall_proxy_policy", [])]
-            reach = detect_unreachable(parsed, None)
+            reach = detect_unreachable(parsed)
             meta = parsed.get("meta") or {}
             payload = {
                 "firewall": fw,

@@ -301,10 +301,21 @@ const SERVER_ERRORS = {
     + 'your verdicts across). Your verdicts are still valid.',
   file_too_large:
     'That file is too large. The limit is {limit} MB per upload.',
+  update_server_status:
+    'The update server answered {n}. Try again later.',
+  update_copy_failed:
+    'Could not copy {file} into the APO folder. Close other programs using it, '
+    + 'or copy it there yourself and run it.',
+  /* updates 폴더 상태 — 화면(PROBLEM)과 적용 실패(apply-app)가 같은 문구를 쓴다 */
+  exe_missing: '{file} is missing from the updates folder — copy it next to apo-release.apomanifest.',
+  exe_mismatch: '{file} does not match its release file (SHA-256). Download it again.',
+  exe_unreadable: "{file} could not be read — it may still be copying, or another program is using it. Try again in a moment.",
+  manifest_invalid: 'The release file in the updates folder is not valid — copy it again.',
   csv_no_usage_rows:
-    'No hit count / last used rows were recognised in {files}. Export the '
-    + 'policy list from the device (Policy & Objects, right-click the column '
-    + 'header, Export to CSV) and pick that file.',
+    'No policy rows could be read from {files}. The CSV needs the ID column '
+    + 'plus Hit Count and Last Used: on the FortiGate turn those three '
+    + 'columns on in the policy list (gear icon, Configure Table), then '
+    + 'Export to CSV and pick that file.',
   remediation_serial_missing:
     "APO confirmed this firewall earlier as serial '{expected}', but the "
     + 'device answering at {ip} does not report a serial, so it cannot be '
@@ -366,14 +377,6 @@ const SERVER_ERRORS = {
   input_other_device:
     'That {what} was entered while a different device was open. Reopen the '
     + 'device you meant, then try again.',
-  fqdn_unknown_layout:
-    'No FQDN→IP entries recognized. The file has domains and IPs but not in a '
-    + 'layout this parser recognizes — please send a few sample lines so it '
-    + 'can be supported.',
-  fqdn_no_entries:
-    'No FQDN→IP entries recognized. The file does not appear to contain FQDN '
-    + "entries. Run 'diagnose test application dnsproxy 6' (or 'diagnose "
-    + "firewall fqdn list') and save the full console output.",
   snapshot_unparsable:
     "Could not parse snapshot '{file}'.",
   remediation_name_mismatch:
@@ -434,10 +437,6 @@ async function serverMsgFrom(res, fallback) {
 /* 이 장비의 사용량이 어느 파일에서 왔는지 — 서버가 보관한 값을 그대로 든다.
    화면 기억에만 두면 새로고침 한 번에 사라진다. */
 let currentCsvMeta = [];
-
-/* 이 장비에 DNS 캡처가 있는가 — 서버 session 이 주는 사실. 화면 문구를 읽어
-   추측하면 번역·문구 변경에 깨지고, 실제로 그렇게 깨졌다. */
-let currentDeviceHasFqdn = false;
 
 /* ── 다른 창이 장비를 가져갔을 때 ──────────────────────────────────────
    이 앱은 한 번에 한 장비만 연다. 두 번째 창에서 다른 장비를 열면 첫 창의
@@ -579,6 +578,9 @@ function setCsvStage(deviceName) {
     step.classList.toggle('is-locked', !ready);
     step.classList.toggle('is-ready', ready);
   }
+  /* 설정을 올린 뒤에도 '설정 파일'이 초록이고 CSV 는 회색이라, 칩은 ②를
+     가리키는데 화면은 ①을 다시 누르라고 했다(재비판 R1). */
+  apoSyncPickPrimary();
   if (hint) {
     hint.textContent = ready
       ? apoT('Now add the usage CSV for {name} — it will be attached to this '
@@ -592,10 +594,47 @@ function setCsvStage(deviceName) {
   }
 }
 
+/* **장비가 사라졌으면 가져오기 화면도 비운다.** 삭제 경로가 이것을 안 해서
+   ① 파일 입력에 값이 남아 **같은 설정 파일을 다시 고르면 change 가 안 뜨고**
+   (마법사는 '아직 등록되지 않음'에서 영영 못 넘어간다), ② 요약 카드에 지워진
+   장비의 이름·정책 수·사용량 문장이 그대로 남았다(재비판 R1 실측 — 탭·표를
+   숨긴 뒤로는 그 낡은 요약이 그 자리의 유일한 내용이 됐다). */
+function apoClearSourcesScreen() {
+  currentParsed = null;
+  currentView = null;
+  fwCsvSummary = null;
+  proxyCsvSummary = null;
+  configFileInput.value = '';
+  selectedConfigName.textContent = apoT('No file selected');
+  [selectedFwCsvName, selectedProxyCsvName].forEach((el) => {
+    if (el) el.textContent = apoT('No file selected');
+  });
+  apoResetPickMarks(selectedConfigName, selectedFwCsvName, selectedProxyCsvName);
+  /* renderMeta({}) 는 0 으로 채운 표를 그린다 — '정책 0건인 장비'처럼 읽힌다.
+     처음 상태와 같게 비운다. */
+  const _mb = document.getElementById('metaBox');
+  if (_mb) _mb.innerHTML = '';
+  downloadBox.innerHTML = '';
+  apoSetText(configStatus, 'Load a FortiGate config file.');
+  apoSetText(policyStatsStatus,
+    'Import GUI policy CSV to merge Last Used, Hit Count, and Status.');
+  renderPolicyCsvSummary();
+}
+
+/* **판정이 낡았는가** — 점검에 쓴 대역 목록과 지금 목록이 다르면 그렇다.
+   장비가 없으면(파일을 고르는 중·업로드 실패 직후 화면만 끊긴 상태) 화면의
+   빈 대역은 사용자의 편집이 아니므로 낡았다고 하지 않는다. 판정이 없으면
+   (assessedSig === null) 낡을 것도 없다. */
+function apoRangesStale(deviceId, assessedSig, sig) {
+  return !!deviceId && assessedSig !== null && assessedSig !== undefined
+    && sig !== assessedSig;
+}
+
 function beginNewDevice() {
   /* 다음 장비의 설정 파일을 고르기 시작한 시점에 이전 장비의 CSV 상태를
      끊는다. 파싱이 끝난 뒤에 끊으면 그 사이에 CSV를 누를 수 있다. */
   currentDeviceId = null;
+  apoResetPickMarks(selectedConfigName, selectedFwCsvName, selectedProxyCsvName);
   if (fwPolicyCsvFile) fwPolicyCsvFile.value = '';
   if (proxyPolicyCsvFile) proxyPolicyCsvFile.value = '';
   /* 앞 장비의 대역 칩도 함께 끊는다. 남겨 두면 다음 장비 화면에 앞 고객의
@@ -670,11 +709,11 @@ function adoptDeviceSession(session, fallbackName) {
      아래에서 쏘는 요청들(`__apoLoadObjRules` 등)이 올린 뒤의 번호를 잡도록
      **맨 앞에서** 올린다. */
   window.__apoDeviceGen = (window.__apoDeviceGen || 0) + 1;
+  apoResetPickMarks(selectedConfigName, selectedFwCsvName, selectedProxyCsvName);
   const s = session || {};
   adoptDevice(s.device_id, s.device_name || fallbackName || '');
   currentCsvMeta = Array.isArray(s.csv_meta) ? s.csv_meta : [];
   currentRuntimeStats = s.runtime_stats || {};
-  currentDeviceHasFqdn = !!s.has_fqdn;
   // 대역은 화면 칩만 맞춘다 — 서버에 쓰면 그 장비의 저장분을 덮어쓴다.
   window.__apoSetRangesLocal?.((s.user_ranges || []).map((x) => x.cidr));
   /* **객체 명명 규칙도 이 장비의 것이다.** 장비를 바꿨는데 설정 화면에 앞
@@ -707,16 +746,6 @@ function adoptDeviceSession(session, fallbackName) {
      떨어진다 — 여기서 다시 부르지 않으면 장비를 연 뒤 해시 줄이 **빈칸으로
      남는다**(재비판 라운드 2 실측). 앞 장비의 해시가 남는 문제도 함께 막는다. */
   window.__apoRefreshRulesetHash?.();
-  /* FQDN 근거도 이 장비의 사실대로 말한다. 무조건 '이전 설정과 함께 지워졌다'로
-     세웠더니, 같은 장비를 다시 열어 서버가 캐시를 복원했는데도 화면은 근거가
-     없다고 말했다 — 판정은 그 캐시를 쓰는데(라운드 22 지적). */
-  const fq = document.getElementById('fqdnDumpStatus');
-  if (fq) {
-    fq.textContent = s.has_fqdn
-      ? apoT('DNS capture in use for this device.')
-      : apoT('No DNS capture for this device — FQDN policies cannot be judged '
-             + 'until you upload a dnsproxy dump or fetch it from the device.');
-  }
   /* 정확도 검증은 보관된 설정으로 돌아가므로 장비만 열려 있으면 쓸 수 있다.
      판정 실행에 매달아 뒀더니 새로고침 한 번에 카드가 사라져, 채워 둔 표본을
      올릴 방법이 화면에서 없어졌다(라운드 27 실측). */
@@ -776,7 +805,29 @@ function adoptDeviceSession(session, fallbackName) {
    자기 버튼으로 올렸는지 페이지의 원래 버튼으로 올렸는지 가리지 않는다.
    폴링으로 감시하면 사용자가 다른 경로로 올린 변화를 놓친다. */
 function announceSourceState() {
+  apoSyncPickPrimary();
   document.dispatchEvent(new CustomEvent('apo:sources-changed'));
+}
+
+/* 가져오기 화면에서 초록은 **지금 빠진 것 하나**다: 장비가 없으면 설정 파일,
+   장비는 있는데 사용량이 없으면 방화벽 정책 CSV, 둘 다 있으면 없다. 장비가
+   열려 있다는 것만 보고 CSV 를 초록으로 두었더니, 사용량을 넣고 점검까지 끝낸
+   뒤에도 "2단계를 하라"고 말했다(재비판 R2). */
+function apoPickPrimary(hasDevice, usageRows) {
+  if (!hasDevice) return 'config';
+  return usageRows > 0 ? '' : 'fw';
+}
+function apoSyncPickPrimary() {
+  /* 행 수가 아니라 **값이 있는 행 수** — 값 없는 CSV 뒤에 개요는 "받는 법
+     보기"로 여기를 가리키는데 여기에는 초록 버튼이 하나도 없었다(재비판 R3). */
+  let rows = 0;
+  try { rows = _statsUsable(currentRuntimeStats, currentView); } catch (_) { rows = 0; }
+  const want = apoPickPrimary(!!currentDeviceId, rows);
+  [[configPickerBtn, 'config'], [fwCsvPickerBtn, 'fw']].forEach(([b, key]) => {
+    if (!b) return;
+    b.classList.toggle('primary-btn', key === want);
+    b.classList.toggle('secondary-btn', key !== want);
+  });
 }
 
 setCsvStage('');
@@ -808,11 +859,76 @@ function _statsUsable(rs, view) {
 
      "같은 로직을 적용" 이 아니라 **같은 코드 경로**로 만든다. 그래야 한쪽만
      고쳐져 다시 갈리는 일이 없다. */
-  return _statsCount(rs, view, (row) => {
-    if (!row || typeof row !== 'object') return false;
-    const h = row.hit_count, u = row.last_used;
-    return (h !== null && h !== undefined && h !== '' && h !== '-')
-        || (u !== null && u !== undefined && u !== '' && u !== '-');
+  return _statsCount(rs, view, _rowHasUsage);
+}
+
+/* 보관된 사용량 중 한 종류(firewall/proxy)가 **이 설정의 정책 몇 건에 붙었는가**
+   와 그중 값이 있는 것. 종류별로 나뉘지 않은 옛 형태는 어느 쪽 것인지 모르므로
+   세지 않는다.
+
+   **`_statsCount` 를 그대로 쓴다.** 첫 판은 보관된 행을 날로 셌다 — 칩과 근거
+   패널은 '이 설정의 정책과 맞고, 통계의 VDOM 에 속한 행'만 세므로(_statsCount),
+   맞는 행이 하나도 없는 사용량에서 마법사는 '앞서 넣음 ✓', 칩은 회색이 된다.
+   같은 화면의 두 곳이 같은 사실을 반대로 말하는, 이 파일이 여러 번 닫은 바로
+   그 결함이다(리뷰 게이트 v136 지적). "같은 로직"이 아니라 **같은 코드 경로**. */
+function storedUsage(rs, kind, view) {
+  const part = rs && typeof rs === 'object' ? rs[kind] : null;
+  if (!part || typeof part !== 'object') return { rows: 0, usable: 0 };
+  const only = { firewall: {}, proxy: {}, [kind]: part };
+  if (rs._vdom) only._vdom = rs._vdom;
+  return { rows: _statsCount(only, view),
+           usable: _statsCount(only, view, _rowHasUsage) };
+}
+
+/* 한 행에 hit count 나 last used 값이 있는가. 근거 패널(_statsUsable)과
+   가져오기 직후 검사(importPolicyCsv)가 **같은 술어**를 쓴다. */
+function _rowHasUsage(row) {
+  if (!row || typeof row !== 'object') return false;
+  const h = row.hit_count, u = row.last_used;
+  return (h !== null && h !== undefined && h !== '' && h !== '-')
+      || (u !== null && u !== undefined && u !== '' && u !== '-');
+}
+
+/* 파일 슬롯의 실패·경고 표시를 지운다. 표시는 **그 파일**의 것이라, 장비가
+   바뀌거나 사용량을 지우면 함께 사라져야 한다 — 글자만 '선택된 파일 없음'으로
+   돌리고 색을 남겼더니 다음 장비에서 빨갛고 노란 '파일 없음'이 됐고, 마법사는
+   그 색을 보고 엉뚱한 문장을 냈다(재비판 R2). */
+/* 취소한 선택은 **없던 일**이다. 슬롯에 취소한 파일명을 남기면 마법사가
+   '넣음 ✓' 으로 읽고(재비판 R3), '선택된 파일 없음'으로 돌리면 앞서 잘 넣은
+   CSV 가 안 들어온 것처럼 보인다(재비판 R4). 고르기 전 모습 그대로 되돌린다. */
+/* **슬롯 하나의 상태는 그 슬롯이 전부 갖는다**: 글자 · 표시(is-error/is-warn)
+   · 거절 사유(data-reason). 사유를 공용 상태줄에서 빌려 읽었더니 마법사가
+   거절된 파일 옆에 **그 뒤에 일어난 다른 동작의 문장**을 붙였고, 저장·복원이
+   두 가지(글자만 / 글자+표시)라 설정 업로드가 거절되면 열린 장비의 CSV 경고가
+   지워졌다(재비판 R5 — 같은 부위에서 세 라운드째). 찍고 되돌리는 길은 이
+   둘뿐이다. */
+function apoSlotSnapshot(el) {
+  return el ? { text: el.textContent, cls: el.className,
+                reason: (el.dataset && el.dataset.reason) || '' } : null;
+}
+function apoSlotRestore(el, snap, quiet) {
+  if (!el || !snap) return;
+  el.textContent = snap.text;
+  el.className = snap.cls;
+  if (el.dataset) {
+    if (snap.reason) el.dataset.reason = snap.reason; else delete el.dataset.reason;
+  }
+  if (!quiet) document.dispatchEvent(new CustomEvent('apo:wizard-refresh'));
+}
+/* 거절: 이전 경고는 지우고(둘이 함께 서지 않는다) 사유를 슬롯에 적는다. */
+function apoSlotReject(el, text, reason) {
+  if (!el) return;
+  el.textContent = text;
+  el.classList.remove('is-warn');
+  el.classList.add('is-error');
+  if (el.dataset) el.dataset.reason = reason || '';
+}
+
+function apoResetPickMarks(...els) {
+  els.forEach((el) => {
+    if (!el) return;
+    el.classList.remove('is-error', 'is-warn');
+    if (el.dataset) delete el.dataset.reason;
   });
 }
 
@@ -910,7 +1026,7 @@ function applyLoadedConfig(data, source, resetReason) {
   apoSetText(configStatus, source.key, source.vars);
   if (data.stats_count) {
     apoSetText(policyStatsStatus,
-               '{n} policies have hit count / last used from the device.',
+               '{n} policies have hit count / last used loaded for this device.',
                { n: data.stats_count });
   } else {
     apoSetText(policyStatsStatus, 'Upload Firewall Policy CSV or Proxy Policy CSV.');
@@ -923,7 +1039,7 @@ function applyLoadedConfig(data, source, resetReason) {
 }
 
 /* ── 장비 등록 마법사 ──────────────────────────────────────────────────
-   config → FW CSV → Proxy CSV(건너뛰기 가능) → 사용자 IP 대역 → FQDN.
+   config → FW CSV → Proxy CSV(건너뛰기 가능) → 사용자 IP 대역.
 
    설계 원칙 하나: **업로드를 다시 구현하지 않는다.** 각 단계는 기존 숨은
    입력(#configFile 등)을 클릭하고 기존 핸들러가 끝나기를 기다린다. 마법사가
@@ -936,7 +1052,9 @@ function applyLoadedConfig(data, source, resetReason) {
 (() => {
   const wiz = document.getElementById('setupWizard');
   if (!wiz) return;
-  const STEPS = 5;
+  /* 설정 → 방화벽 CSV → 프록시 CSV → 대역. FQDN 해석을 올리던 5단계는 뺐다
+     (2026-11-24): 엔진이 FQDN 객체를 이름으로 비교하므로 등록할 것이 없다. */
+  const STEPS = 4;
   const DRAFT_KEY = 'apo.wizard.draft';
   let step = 1;
 
@@ -990,7 +1108,7 @@ function applyLoadedConfig(data, source, resetReason) {
     $('wizBack').disabled = step === 1;
     // 1단계는 등록이 끝나야 넘어갈 수 있다 — 장비 없이 CSV 단계로 가면
     // 서버가 409로 막을 뿐 사용자는 이유를 모른다.
-    $('wizNext').disabled = (step === 1 && !currentDeviceId);
+    $('wizNext').disabled = (step === 1 && (!currentDeviceId || configRejected()));
     $('wizNext').textContent = t(step === STEPS ? 'Finish' : 'Next');
     /* 제목이 '장비 등록'인데 1단계가 '등록됨 — 앞 장비'로 시작하면, 지금
        이 장비를 이어서 손보는 것인지 새 장비를 넣는 것인지 알 수 없다.
@@ -1004,38 +1122,99 @@ function applyLoadedConfig(data, source, resetReason) {
     refreshStates();
   }
 
+  /* 슬롯의 '선택된 파일 없음'은 쓴 순간의 언어로 남는다(언어를 바꿔도 다시
+     쓰지 않는다). 지금 언어의 번역하고만 견주면 한국어→영어 전환 뒤 빈 슬롯이
+     'Added — 선택된 파일 없음 ✓' 이 된다(재비판 R6). 두 언어의 문구를 다 본다. */
+  const isNoFile = (text) =>
+    text === 'No file selected' || text === '선택된 파일 없음'
+    || text === t('No file selected');
+  /* **이 마법사에서 방금 거절된 것만** 막는다. 화면에 남은 빨간 표시로
+     판단했더니, 가져오기 화면에서 한 번 거절된 뒤로는 멀쩡히 열려 있는 장비의
+     마법사가 닫았다 열어도·CSV 를 넣어도·점검을 돌려도 1단계에서 막혔다
+     (재비판 R4). 마법사를 열 때와 설정이 성공적으로 들어올 때 지운다. */
+  /* 4단계 안내의 기본 문구(HTML 의 data-i18n 원문과 같아야 한다 — 테스트가 본다). */
+  const WIZ_RANGES_NOTE = 'These ranges are saved with this device. Another device you '
+    + 'register keeps its own — a head office and a branch rarely share the same '
+    + 'user segments.';
+  let wizRejectedText = '';
+  const configRejected = () => !!wizRejectedText;
+  document.addEventListener('apo:config-rejected', (e) => {
+    if (wiz.classList.contains('hidden')) return;
+    wizRejectedText = (e.detail && e.detail.text) || t('not imported');
+    render();
+  });
+  /* 장비·파일 상태가 그대로인 채 마법사 줄만 다시 그릴 일(가져오기 취소 등). */
+  document.addEventListener('apo:wizard-refresh', () => {
+    if (!wiz.classList.contains('hidden')) render();
+  });
+  /* 슬롯 상태는 그대로인데 **방금 한 시도가 실패했다**는 한 줄(서버에 닿지
+     못함). 줄의 상태 문구 뒤에 붙이고, 다음에 실제로 무언가 바뀌면 지운다. */
+  const wizNote = { firewall: '', proxy: '' };
+  document.addEventListener('apo:wizard-note', (e) => {
+    if (wiz.classList.contains('hidden')) return;
+    const d = e.detail || {};
+    if (d.kind in wizNote) { wizNote[d.kind] = d.text || ''; render(); }
+  });
+  const withNote = (text, kind) =>
+    (wizNote[kind] ? `${text} · ${wizNote[kind]}` : text);
+  /* 방화벽·프록시 CSV 줄은 **같은 규칙**으로 그린다. 한쪽에만 고쳐 넣었더니
+     프록시 줄은 거절된 파일도 값 없는 파일도 '넣음 ✓' 이었다(재비판 R3). */
+  function csvRowState(slot, emptyText) {
+    const name = slot?.textContent || '';
+    const none = !name || isNoFile(name);
+    const bad = !none && !!slot?.classList.contains('is-error');
+    const warn = !none && !!slot?.classList.contains('is-warn');
+    return {
+      /* i18n-dynamic: 실패면 **그 파일이 거절될 때 받은** 사유를 덧붙인다 */
+      text: bad ? `${name}. ${(slot.dataset && slot.dataset.reason) || ''}`.trim()
+        : warn ? name     /* 슬롯이 이미 '파일명 — 값 없음'이라고 적어 뒀다 */
+        : none ? emptyText : t('Added — {name}', { name }),
+      done: !none && !bad && !warn,
+    };
+  }
+
   function refreshStates() {
     const cfg = $('wizConfigState');
     if (cfg) {
-      cfg.textContent = currentDeviceId
-        ? t('Registered — {name}', { name: currentDeviceName || t('device') })
-        : t('Not registered yet');
-      cfg.classList.toggle('is-done', !!currentDeviceId);
+      /* i18n-dynamic: 거절이면 슬롯에 적힌 '파일명 — 가져오지 못함: 사유'.
+         열려 있던 장비는 그대로이므로 '등록됨 ✓' 을 보이면 새 장비를 넣으려던
+         사람이 그대로 진행해 CSV·대역을 **기존 장비에** 붙인다(재비판 R3). */
+      cfg.textContent = configRejected()
+        ? wizRejectedText
+        : currentDeviceId
+          ? t('Registered — {name}', { name: currentDeviceName || t('device') })
+          : t('Not registered yet');
+      cfg.classList.toggle('is-done', !!currentDeviceId && !configRejected());
     }
+    /* **슬롯 글자는 이 화면에서 고른 파일의 기록일 뿐이다.** 장비를 다시 열면
+       (새로고침·전환) 슬롯은 비어 있어도 그 장비의 사용량은 보관돼 있고 판정에
+       쓰인다 — 그런데 마법사는 '아직 넣지 않음'이라고 했다(재비판 R6: 같은
+       화면의 칩과 요약 카드는 '있다'고 한다). 슬롯이 비었을 때는 보관된 사용량을
+       본다. */
+    const withStored = (st, emptyText, kind) => {
+      if (st.done || st.text !== emptyText) return st;
+      const stored = storedUsage(currentRuntimeStats, kind);
+      if (!stored.rows) return st;
+      return stored.usable
+        /* 값이 **있는** 행 수다. 개요의 "정책 N건에 들어와 있습니다"는 맞은 행
+           수라, 일부 행만 값이 있으면 두 숫자가 같은 이름으로 달라진다(재비판 R7). */
+        ? { text: t('Loaded earlier — {n} policies with hit count / last used',
+                    { n: stored.usable }), done: true }
+        : { text: t('Loaded earlier, but with no hit count / last used values'), done: false };
+    };
     const fw = $('wizFwState');
     if (fw) {
-      const name = selectedFwCsvName?.textContent || '';
-      const has = name && name !== 'No file selected';
-      fw.textContent = has ? t('Added — {name}', { name }) : t('Not added');
-      fw.classList.toggle('is-done', !!has);
+      const st = withStored(csvRowState(selectedFwCsvName, t('Not added')),
+                            t('Not added'), 'firewall');
+      fw.textContent = withNote(st.text, 'firewall');   /* i18n-dynamic: 상태 + 방금 실패한 시도 */
+      fw.classList.toggle('is-done', st.done);
     }
     const px = $('wizProxyState');
     if (px) {
-      const name = selectedProxyCsvName?.textContent || '';
-      const has = name && name !== 'No file selected';
-      px.textContent = has
-        ? t('Added — {name}', { name }) : t('Not added (skip if unused)');
-      px.classList.toggle('is-done', !!has);
-    }
-    const fq = $('wizFqdnState');
-    if (fq) {
-      /* **사실을 직접 본다.** 다른 요소의 문구를 정규식으로 읽어 판단했더니,
-         (a) 번역만 해도 깨지고 (b) 서버가 그 장비의 DNS 캡처를 복원해 판정에
-         쓰고 있는데도 마법사는 '아직 넣지 않음'이라고 말했다 — 같은 화면 두
-         곳이 같은 사실을 반대로 말했다(라운드 24 지적). */
-      const done = !!currentDeviceHasFqdn;
-      fq.textContent = t(done ? 'Added' : 'Not added');
-      fq.classList.toggle('is-done', done);
+      const st = withStored(csvRowState(selectedProxyCsvName, t('Not added (skip if unused)')),
+                            t('Not added (skip if unused)'), 'proxy');
+      px.textContent = withNote(st.text, 'proxy');      /* i18n-dynamic: 상태 + 방금 실패한 시도 */
+      px.classList.toggle('is-done', st.done);
     }
   }
 
@@ -1046,6 +1225,9 @@ function applyLoadedConfig(data, source, resetReason) {
     if (inputEl) inputEl.click();
   }
   document.addEventListener('apo:sources-changed', () => {
+    /* 설정이 실제로 들어왔으면(슬롯에 거절 표시가 없다) 거절은 지난 일이다. */
+    if (!selectedConfigName?.classList.contains('is-error')) wizRejectedText = '';
+    wizNote.firewall = ''; wizNote.proxy = '';
     if (wiz.classList.contains('hidden')) return;
     // 장비가 바뀌었으면 대역 칸부터 그 장비 것으로 되맞춘다.
     fillRangesFromDevice(false);
@@ -1068,19 +1250,31 @@ function applyLoadedConfig(data, source, resetReason) {
     const d = draftForOpenDevice();
     const bar = $('wizDraftBar');
     if (d && (d.ranges || d.step > 1)) {
-      $('wizDraftText').textContent =
-        `Unfinished registration from ${d.savedAt}${d.deviceName ? ` (${d.deviceName})` : ''}.`;
+      $('wizDraftText').textContent = d.deviceName
+        ? t('Unfinished registration from {when} ({name}).',
+            { when: d.savedAt, name: d.deviceName })
+        : t('Unfinished registration from {when}.', { when: d.savedAt });
       bar.classList.remove('hidden');
     } else {
       bar.classList.add('hidden');
     }
+    /* 4단계 안내도 처음 상태로 — 지난번의 빨간 '무시했습니다: …' 가 남아,
+       줄을 이미 고친 뒤에도, **다른 장비에서도** 보였다(재비판 R10). */
+    { const note = $('wizRangesNote');
+      if (note) { note.classList.remove('is-error'); note.textContent = t(WIZ_RANGES_NOTE); } }
+    wizNote.firewall = ''; wizNote.proxy = '';
+    wizRejectedText = '';
     step = 1;
     // 열 때마다 **지금 열린 장비의 값**으로 맞춘다. 칸에 남아 있던 앞 장비의
     // 텍스트를 그대로 두면 4단계를 지나며 이 장비에 저장된다.
     fillRangesFromDevice(true);
     wiz.classList.remove('hidden');
     render();
+    /* 포커스를 모달 안으로 옮긴다 — 키보드로 열면 포커스가 뒤의 버튼에 남아
+       Tab 이 배경을 먼저 돌았다(재비판 R9 관찰, B-96). */
+    setTimeout(() => { try { $('wizCloseBtn')?.focus(); } catch (_) {} }, 0);
   }
+
 
   /* 대역 칸은 **이 장비에 지금 저장된 값**을 보여준다. 마법사의 4단계는 입력한
      내용을 그대로 저장하므로, 칸이 실제 상태와 다르면 그 차이가 조용히 저장돼
@@ -1094,6 +1288,12 @@ function applyLoadedConfig(data, source, resetReason) {
     const box = $('wizRanges');
     if (!box) return;
     if (force || !box.value || boxDeviceId !== currentDeviceId) {
+      /* 다른 장비의 대역으로 갈아 끼울 때는 앞 장비 줄에 대한 빨간 안내도
+         지운다 — 마법사를 닫지 않고 장비만 바꾸면 남았다(재비판 R11). */
+      const note = $('wizRangesNote');
+      if (note && boxDeviceId !== currentDeviceId) {
+        note.classList.remove('is-error'); note.textContent = t(WIZ_RANGES_NOTE);
+      }
       box.value = (window.__apoGetRanges?.() || []).join('\n');
       boxDeviceId = currentDeviceId;
     }
@@ -1102,6 +1302,12 @@ function applyLoadedConfig(data, source, resetReason) {
 
   $('wizardOpenBtn')?.addEventListener('click', open);
   $('wizCloseBtn')?.addEventListener('click', () => { writeDraft(); close(); });
+  /* Esc = 닫기 버튼과 같은 일(임시 저장하고 닫는다). */
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || wiz.classList.contains('hidden')) return;
+    writeDraft(); close();
+    try { $('wizardOpenBtn')?.focus(); } catch (_) {}
+  });
   $('wizSaveClose')?.addEventListener('click', () => {
     writeDraft();
     close();
@@ -1137,16 +1343,6 @@ function applyLoadedConfig(data, source, resetReason) {
     pickThrough(fwPolicyCsvFile));
   $('wizPickProxy')?.addEventListener('click', () =>
     pickThrough(proxyPolicyCsvFile));
-  $('wizPickFqdn')?.addEventListener('click', () =>
-    pickThrough(document.getElementById('fqdnDumpFile')));
-
-  $('wizCopyCmd')?.addEventListener('click', async (e) => {
-    try {
-      await navigator.clipboard.writeText($('wizFqdnCmd').textContent.trim());
-      e.currentTarget.textContent = apoT('Copied');
-    } catch (_) { e.currentTarget.textContent = apoT('Select manually'); }
-    setTimeout(() => { e.currentTarget.textContent = apoT('Copy command'); }, 1500);
-  });
 
   $('wizBack')?.addEventListener('click', () => {
     if (step > 1) { step -= 1; render(); }
@@ -1171,17 +1367,33 @@ function applyLoadedConfig(data, source, resetReason) {
       try {
         const info = await window.__apoSetRanges?.(raw);
         const rej = (info && info.rejected) || [];
-        $('wizRangesNote').textContent = rej.length
-          ? `${info.count} range(s) saved. Not recognised, ignored: ${rej.join(', ')}`
-          : `${(info && info.count) || 0} range(s) saved.`;
+        const n = (info && info.count) || 0;
+        /* i18n-dynamic: 조각마다 번역을 지난 문장을 잇는다. 예전에는 템플릿
+           문자열이라 한국어 화면에서도 영어였다(B-96). */
+        let note = t('{n} range(s) saved.', { n });
+        // 저장 문구에도 장비를 밝힌다 — 대역이 장비별이 된 뒤로는 "어디에
+        // 저장됐는지"가 사용자가 확인해야 할 사실이다.
+        if (currentDeviceName) note += ' ' + t('Saved with {name}.', { name: currentDeviceName });
+        if (rej.length) {
+          /* **못 읽은 줄이 있으면 이 단계에 머문다.** 안내를 쓰고 곧바로
+             5단계로 넘어가서, 그 줄이 버려졌다는 사실은 '이전'을 눌러야만
+             보였다(재비판 R9 관찰, B-96). 줄을 고치거나 지우고 다시 누르면
+             넘어간다 — 읽힌 대역은 이미 저장돼 있다. */
+          $('wizRangesNote').textContent = note + ' ' + t(
+            'Not recognised, ignored: {list}', { list: rej.join(', ') })
+            + ' — ' + t('Fix or remove those lines, then press Next again.');
+          $('wizRangesNote').classList.add('is-error');
+          return;
+        }
+        $('wizRangesNote').classList.remove('is-error');
+        $('wizRangesNote').textContent = note;
       } catch (err) {
-        $('wizRangesNote').textContent = err.message || 'Failed to save the ranges.';
+        /* i18n-dynamic: 서버가 낸 사유(번역돼 온다). 서버에 닿지 못한 경우의
+           브라우저 원문("Failed to fetch")은 사용자의 말이 아니다. */
+        $('wizRangesNote').textContent = (err instanceof TypeError || !err.message)
+          ? t('Failed to save the ranges.') : err.message;
+        $('wizRangesNote').classList.add('is-error');
         return;
-      }
-      // 저장 문구에도 장비를 밝힌다 — 대역이 장비별이 된 뒤로는 "어디에
-      // 저장됐는지"가 사용자가 확인해야 할 사실이다.
-      if (currentDeviceName) {
-        $('wizRangesNote').textContent += ` Saved with ${currentDeviceName}.`;
       }
     }
     if (step < STEPS) { step += 1; writeDraft(); render(); return; }
@@ -1190,6 +1402,10 @@ function applyLoadedConfig(data, source, resetReason) {
     // 마지막 단계에서 끝내면 바로 판정으로 이어준다 — 등록만 하고 결과를 못
     // 보는 상태로 두면 무엇을 위해 넣었는지가 흐려진다.
     window.APO?.setView?.('severity');
+    /* 하위 탭도 정한다. 점검 결과를 권고·가려진 정책 탭에 두고 왔으면 그 탭에
+       떨어져, 진행 문구도 실패 문구도 안 보인 채 앞 결과만 보였다(재비판 R10).
+       개요의 실행 버튼·낡음 배너·점검 칩은 모두 이렇게 한다. */
+    window.APO?.setFnd?.('policies');
     if (typeof window.__apoRunClassify === 'function') await window.__apoRunClassify();
   });
 })();
@@ -1223,7 +1439,6 @@ function applyLoadedConfig(data, source, resetReason) {
       ? t('{n} usage rows', { n: d.usage_count }) : t('no usage data'));
     bits.push(d.range_count
       ? t('{n} range(s)', { n: d.range_count }) : t('no ranges'));
-    if (d.has_fqdn) bits.push('FQDN');
     /* 배정을 드래그로만 할 수 있으면 키보드·터치 사용자는 이 단계에서 막힌다
        — 고객사 배정은 리포트를 묶는 필수 단계라 '완주 불가'가 된다. 같은
        규칙을 쓰는 셀렉트를 함께 둔다(드래그는 그대로 동작한다). */
@@ -1420,6 +1635,14 @@ function applyLoadedConfig(data, source, resetReason) {
 
   view.addEventListener('click', async (e) => {
     const el = e.target;
+    /* 설정 파일을 올리는 중이면 다른 장비를 열지 않는다 — 파싱이 느린 큰
+       설정에서 이 클릭이 겹치면 화면은 이 장비, 서버는 올리던 장비가 된다
+       (재비판 R3: 지연을 주입하면 4번 중 3번, 그중 1번은 대역이 엉뚱한 장비에
+       저장). 아래 열기 블록 **앞**에 둔다. */
+    if (el.dataset.open && window.__apoConfigLoading) {
+      apoSetText(status, 'A configuration file is still loading — try again in a moment.');
+      return;
+    }
     if (el.dataset.open) {
       /* **잃을 것이 있으면 먼저 묻는다.** 이 클릭 하나에 진행 중인 개번
          작업이 통째로 날아간다 — 손으로 넣은 신 IP(/18 이면 1,494개),
@@ -1467,8 +1690,8 @@ function applyLoadedConfig(data, source, resetReason) {
          조용한 손실은 아니지만, 확인창이 **지워지는 것 목록**을 열거하면서
          이것만 빠져 있었다 — 다른 여섯 경로와 문구를 맞춘다. */
       const _pend = window.__apoPendingCount?.() || 0;
-      if (!confirm(t('Delete {name}? Its config, usage CSV, user ranges and FQDN '
-                     + 'capture are removed from this computer, along with the '
+      if (!confirm(t('Delete {name}? Its config, usage CSV and user ranges '
+                     + 'are removed from this computer, along with the '
                      + 'device identity APO confirmed for remediation — you will '
                      + 'have to confirm the target again. This cannot be undone.',
                      { name: label })
@@ -1490,6 +1713,7 @@ function applyLoadedConfig(data, source, resetReason) {
         adoptDeviceSession({}, '');
         beginNewDevice();
         restoreTried = false;
+        apoClearSourcesScreen();
       }
       await refresh();
       return;
@@ -1596,6 +1820,11 @@ function applyLoadedConfig(data, source, resetReason) {
        지웠다. 복원은 "어제 하던 것"을 이어 주려는 편의이지, 지금 하던
        것을 밟을 이유가 없다. */
     if ((window.__apoPendingCount?.() || 0) > 0) return;
+    /* 설정 업로드가 진행 중이면 복원하지 않는다 — 두 요청이 서버의 열린
+       장비를 서로 덮어쓴다(재비판 R2). 업로드 쪽은 이 약속을 기다린다. */
+    if (window.__apoConfigLoading) return;
+    let _restored;
+    window.__apoRestoring = new Promise((r) => { _restored = r; });
     try {
       const r = await fetch(`/api/devices/${encodeURIComponent(id)}/open`,
                             { method: 'POST' });
@@ -1614,6 +1843,7 @@ function applyLoadedConfig(data, source, resetReason) {
       window.__apoSetRanges?.((d.user_ranges || []).map((x) => x.cidr));
       announceSourceState();
     } catch (_) { /* 다음 갱신 때 다시 시도한다 */ }
+    finally { window.__apoRestoring = null; _restored(); }
   }
 
   // 장비 목록이 바뀌는 모든 지점에서 다시 읽는다. 복원도 그때마다 다시 본다 —
@@ -1638,6 +1868,7 @@ function applyLoadedConfig(data, source, resetReason) {
   switchSel?.addEventListener('change', async () => {
     const id = switchSel.value;
     if (!id || id === currentDeviceId) return;
+    if (window.__apoConfigLoading) { renderSwitch(); return; }   // 위 칩 열기와 같은 이유
     /* **형제 경로에도 같은 확인이 필요하다.** 칩 Open 에만 달았더니,
        "그 위험은 다른 장비를 열 때도 똑같다"고 적어 둔 주석이 정작 다른
        장비를 여는 이 컨트롤에서는 지켜지지 않았다. */
@@ -1658,12 +1889,22 @@ function applyLoadedConfig(data, source, resetReason) {
   });
 
   const refreshAndRestore = () => refresh().then(restoreOpenDevice);
+  /* 새로고침마다 복원이 끝날 때까지 약 1초간 환영 화면이 깜빡였다(B-95) —
+     "장비가 없다"고 말했다가 곧 장비가 열린다. 첫 목록·복원이 끝나면 푼다.
+     무슨 일이 있어도 풀리게 시간 제한을 둔다(숨긴 채 남으면 빈 화면이다). */
+  const apoBootDone = () => document.body.classList.remove('apo-booting');
+  setTimeout(apoBootDone, 4000);
+  /* 복원할 장비가 없으면(첫 실행·빈 보관소) 목록을 읽은 즉시 환영 화면을
+     보인다 — 복원까지 기다릴 것이 없다. */
+  const refreshThenReveal = () => refresh().then(() => {
+    if (!(data && (data.open_device_id || data.resume_device_id))) apoBootDone();
+  });
   // 입력 상태가 바뀌는 모든 지점이 복원의 다음 기회다 — 고객사 화면 클릭에만
   // 걸어 두면 그 화면에 가지 않는 사용자는 계속 어긋난 채로 작업한다.
   document.addEventListener('apo:sources-changed', refreshAndRestore);
   document.querySelector('.side-item[data-view="customers"]')
     ?.addEventListener('click', refreshAndRestore);
-  refreshAndRestore();
+  refreshThenReveal().then(restoreOpenDevice).then(apoBootDone, apoBootDone);
 })();
 
 /* ISDB·geography 진단 버튼(v85~v103)은 UI에서 뺐다 — 파서 개발용으로 실물
@@ -1681,7 +1922,7 @@ function applyLoadedConfig(data, source, resetReason) {
     /* **수집도 장비를 바꾸는 경로다** — 이후 `adoptDeviceSession` 이 진행 중
        이관 작업을 전부 지운다. 다섯 경로 중 이 자리가 빠져 있었다(13라운드 P6). */
     if (!window.__apoConfirmDiscardMigration?.()) return;
-    if (st) st.textContent = apoT('Connecting and collecting (config, stats, FQDNs)...');
+    if (st) st.textContent = apoT('Connecting and collecting (config, stats)...');
     btn.disabled = true;
     try {
       const res = await fetch('/api/collect/device', {
@@ -1699,8 +1940,8 @@ function applyLoadedConfig(data, source, resetReason) {
       applyLoadedConfig(data, { key: 'Collected from {name}', vars: { name: data.hostname || ip } });
       /* 수집 경로의 유일한 성공 확인 문장 — 번역 통로 밖 하드코딩이라
          한국어 모드에서 항상 영어였다(2026-08-25 전면 검토 M-1). */
-      let msg = apoT('Collected: {p} policies, hit count / last used for {s}, {f} FQDN resolutions.',
-                     { p: data.policies, s: data.stats_count, f: data.fqdn_count });
+      let msg = apoT('Collected: {p} policies, hit count / last used for {s}.',
+                     { p: data.policies, s: data.stats_count });
       /* i18n-dynamic: 서버 경고 원문 병기(관례) */
       if ((data.warnings || []).length) msg += ' Note: ' + data.warnings.join('; ');
       if (st) st.textContent = msg;
@@ -1719,10 +1960,64 @@ function applyLoadedConfig(data, source, resetReason) {
   });
 })();
 
+/* 실패 사유는 요약 카드(화면 아래)에만 찍혀, 첫 화면에서는 파일명만 바뀌어
+   '받아들여진 것'처럼 보였다(재비판 R1). CSV 슬롯과 같은 방식으로 버튼 옆에
+   실패와 사유를 적고, 같은 파일을 고쳐서 다시 고를 수 있게 입력값을 비운다. */
+/* **복원(/open)과 파싱을 동시에 보내지 않는다.** 서버의 '열린 장비'는
+   프로세스에 하나라, 두 요청이 겹치면 서로의 세션을 돌려받는다 — 화면은 HQ
+   라고 하는데 세션은 데모이거나, 그 반대가 된다. 새로고침 직후 1초의 복원
+   창에서 데모 버튼을 누르면 **실제 장비의 저장 대역이 데모 값으로 바뀌고 데모
+   CSV 가 그 장비에 붙었다**(재비판 R2 실측, 3번 중 2번). 업로드 핸들러는
+   **먼저** `__apoConfigLoading` 을 세워 새 복원이 출발하지 못하게 한 뒤, 이미
+   떠난 복원(`__apoRestoring`)이 있으면 끝날 때까지 기다렸다가 보낸다. 순서가
+   반대면(기다린 뒤 표시) 양쪽이 모두 '확인 → 표시'라 서로를 못 보는 한순간이
+   남는다. restoreOpenDevice 는 플래그를 보고 물러나며, 플래그 확인과
+   `__apoRestoring` 설정 사이에 await 가 없어 그쪽은 원자적이다. */
+function apoConfigPickFailed(name, why, prev) {
+  /* **거절된 파일은 열려 있던 장비를 건드리지 않는다.** 서버는 파싱이 성공한
+     뒤에만 장비를 바꾸는데, 화면은 파일을 고른 순간 장비를 끊는다. 실패 뒤
+     되돌려 놓지 않으면 상태바는 그 장비라고 하는데 CSV·대역·점검이 전부
+     "어느 장비용인지 밝히지 않았다"로 막힌다(재비판 R2 — 새로고침으로 복원된
+     장비에서는 끝내 회복되지 않았다). 끊은 것만 되돌린다: 장비 id·CSV 단계·
+     대역 칩. */
+  if (prev && prev.id && !currentDeviceId) {
+    currentDeviceId = prev.id;
+    window.__apoSetRangesLocal?.(prev.ranges || []);
+    setCsvStage(prev.name || '');
+    apoSlotRestore(selectedFwCsvName, prev.fwSlot, true);
+    apoSlotRestore(selectedProxyCsvName, prev.proxySlot, true);
+  }
+  /* i18n-dynamic: 파일명 + 번역된 조각 + 서버가 낸 사유 */
+  selectedConfigName.textContent = `${name} — ${apoT('not imported')}: ${why}`;
+  selectedConfigName.classList.add('is-error');
+  configFileInput.value = '';
+  window.__apoConfigLoadEnd?.(false);
+  /* 마법사에게 **거절됐다는 사실만** 알린다. 범용 신호(apo:sources-changed)를
+     쓰면 그 신호를 듣는 장비 복원까지 돌아, 장비가 없던 화면에 저장된 다른
+     장비가 말없이 열리고 방금 찍은 거절 표시가 그 장비의 파일명으로 덮였다
+     — 마법사는 '등록됨 ✓' 이 되어, 막으려던 바로 그 일이 일어났다(재비판 R4). */
+  document.dispatchEvent(new CustomEvent('apo:config-rejected',
+    { detail: { text: selectedConfigName.textContent } }));
+}
+window.__apoSnapshotDevice = () => ({
+  id: currentDeviceId, name: currentDeviceName,
+  ranges: window.__apoGetRanges?.() || [],
+  fwSlot: apoSlotSnapshot(selectedFwCsvName),
+  proxySlot: apoSlotSnapshot(selectedProxyCsvName),
+});
+/* 업로드 한 건의 끝. 데모 로더가 기다리는 신호이자 복원 차단의 해제다 —
+   성공·서버 거절·네트워크 오류·취소 **모든 출구**에서 불려야 한다. */
+window.__apoConfigLoadEnd = (ok) => {
+  window.__apoConfigLoading = false;
+  const settle = window.__apoConfigSettle;
+  window.__apoConfigSettle = null;
+  settle?.(!!ok);
+};
+
 configFileInput.addEventListener('change', async () => {
   const file = configFileInput.files?.[0];
   if (!file) { selectedConfigName.textContent = apoT('No file selected');
-               beginNewDevice(); return; }
+               beginNewDevice(); window.__apoConfigLoadEnd?.(false); return; }
   /* **가드는 부작용보다 앞에 있어야 한다.** 이 확인창을 `beginNewDevice()`
      뒤에 뒀더니, 취소한 사람이 작업을 메모리에 갖고도 **쓸 수 없게** 됐다 —
      `currentDeviceId` 가 이미 null 이라 이후 모든 이관 요청이
@@ -1733,8 +2028,14 @@ configFileInput.addEventListener('change', async () => {
     // 고른 적 없는 상태로 되돌린다 — 안 그러면 화면은 새 파일명을 보여
     // 주는데 열린 장비는 옛것이고, 재시도조차 막힌다.
     configFileInput.value = '';
+    window.__apoConfigLoadEnd?.(false);
     return;
   }
+  // **표시 먼저, 기다림은 그 다음**(위 주석 참조). 확인하고 나서 표시하면 그
+  // 한순간에 복원이 이쪽을 못 보고 출발한다(리뷰 게이트 v136).
+  window.__apoConfigLoading = true;
+  while (window.__apoRestoring) await window.__apoRestoring;
+  const _prev = window.__apoSnapshotDevice?.() || null;
   selectedConfigName.textContent = file.name;
   // 새 설정 파일을 고른 순간부터 이전 장비의 CSV는 남의 것이다 — 파싱 결과를
   // 기다리지 않고 바로 잠근다.
@@ -1744,20 +2045,26 @@ configFileInput.addEventListener('change', async () => {
   formData.append('config_file', file);
   apoSetText(configStatus, 'Parsing config...');
 
+  /* 아래에서 무엇이 던지든 '업로드 중' 표시는 풀려야 한다 — 굳으면 복원이
+     다시는 돌지 않아 화면과 서버가 어긋난 채 새로고침까지 간다(재비판 R3). */
+  try {
   let res, data;
   try {
     res = await fetch('/api/config/parse', { method: 'POST', body: formData });
     data = await res.json().catch(() => ({}));
   } catch (err) {
     apoSetText(configStatus, 'Failed to parse config (network error)');
+    apoConfigPickFailed(file.name, configStatus.textContent, _prev);
     return;
   }
 
   if (!res.ok) {
     /* i18n-dynamic: 서버가 낸 거절 사유 — 쓰는 순간 번역돼 있다. */
     configStatus.textContent = serverMsg(data, 'Failed to parse config');
+    apoConfigPickFailed(file.name, configStatus.textContent, _prev);
     return;
   }
+  selectedConfigName.classList.remove('is-error');
 
   currentParsed = data.parsed;
   currentView = data.view;
@@ -1784,10 +2091,110 @@ configFileInput.addEventListener('change', async () => {
   announceSourceState();
   notifyConfigLoaded({ key: 'Uploaded {name}', vars: { name: data.filename } },
                      data.filename, data.config_sha);
+  window.__apoConfigLoadEnd?.(true);
+  } finally {
+    if (window.__apoConfigLoading) window.__apoConfigLoadEnd?.(false);
+  }
+});
+
+/* ── 데모 장비 ─────────────────────────────────────────────────────────
+   설정 파일이 손에 없는 첫 사용자가 결과 화면까지 가 볼 수 있게 한다.
+   **데모 전용 경로를 만들지 않는다** — 번들 파일을 받아 사용자가 직접 고른
+   것과 똑같이 파일 입력에 넣고 change 를 낸다. 그래야 장비 등록·저장·잠금·
+   CSV 귀속 규칙을 전부 그대로 지나고, 데모가 실제와 다른 것을 보여줄 일이
+   없다. 대역은 샘플 리포트(server.py sample_report)와 같은 값을 쓴다. */
+const DEMO_USER_RANGES = ['10.10.0.0/16'];
+const DEMO_HOSTNAME = 'DEMO-FGT-01';
+/* **서버가 지금 열어 둔 장비가 데모인가.** 화면이 들고 있는 값끼리 견주면
+   소용없다 — 경합이 나면 화면의 장비 id 와 호스트명이 서로 다른 응답에서
+   오기 때문이다(재비판 R2: 그 검사를 통과한 채 실제 장비에 썼다). 쓰기 전에
+   서버의 장비 목록으로 확인한다: 열린 장비 == 화면의 장비 == 데모. */
+async function apoOpenDeviceIsDemo() {
+  try {
+    const r = await fetch('/api/devices');
+    if (!r.ok) return false;
+    const d = await r.json();
+    const open = d.open_device_id;
+    if (!open || open !== currentDeviceId) return false;
+    const dev = (d.devices || []).find((x) => x.device_id === open);
+    return !!dev && (dev.name === DEMO_HOSTNAME
+                     || dev.config_filename === 'DEMO-FGT-01.conf');
+  } catch (_) { return false; }
+}
+async function loadDemoDevice(btn) {
+  const errBox = document.getElementById('ovDemoErr');
+  const label = btn ? btn.textContent : '';
+  if (errBox) { errBox.textContent = ''; errBox.classList.add('hidden'); }
+  { const ce = document.getElementById('custDemoErr');
+    if (ce) { ce.textContent = ''; ce.classList.add('hidden'); } }
+  window.APO?.onNotice?.('');
+  if (btn) { btn.disabled = true; btn.textContent = apoT('Loading the demo device...'); }
+  const fail = (key) => { throw new Error(apoT(key)); };
+  const STOPPED = 'Another device was opened while the demo was loading, so the demo stopped. '
+    + 'DEMO-FGT-01 may be only half loaded — remove it under Customers & devices.';
+  try {
+    const [c, s] = await Promise.all([fetch('/api/demo/config'),
+                                      fetch('/api/demo/policy-csv')]);
+    if (!c.ok || !s.ok) fail('The demo device is not bundled in this build.');
+    const conf = new File([await c.blob()], 'DEMO-FGT-01.conf', { type: 'text/plain' });
+    const csv = new File([await s.blob()], 'DEMO-FGT-01_policy.csv', { type: 'text/csv' });
+    const dt = new DataTransfer();
+    dt.items.add(conf);
+    configFileInput.files = dt.files;
+    /* change 핸들러의 끝을 **신호로** 기다린다(__apoConfigLoadEnd). 상태줄
+       글자가 바뀌는지 보던 방식은 언어를 바꾸기만 해도 실패로 읽었다. */
+    const done = new Promise((resolve) => { window.__apoConfigSettle = resolve; });
+    configFileInput.dispatchEvent(new Event('change'));
+    const ok = await Promise.race([
+      done, new Promise((r) => setTimeout(() => r(false), 60000))]);
+    if (!ok) {
+      /* i18n-dynamic: 업로드 핸들러가 상태줄에 쓴 사유(번역돼 있다) */
+      throw new Error(configStatus.textContent
+                      || apoT('The demo device could not be loaded.'));
+    }
+    if (!(await apoOpenDeviceIsDemo())) fail(STOPPED);
+    const csvOk = await importPolicyCsv(csv, 'FW');
+    if (!csvOk) fail('The demo usage data could not be loaded.');
+    if (!(await apoOpenDeviceIsDemo())) fail(STOPPED);
+    await window.__apoSetRanges?.(DEMO_USER_RANGES);
+    if (!(await apoOpenDeviceIsDemo())) fail(STOPPED);
+    await window.__apoRunClassify?.();
+    document.getElementById('advisorRunBtn')?.click();
+    window.APO?.setView?.('overview');
+  } catch (err) {
+    /* i18n-dynamic: 위에서 번역해 던진 문장이거나 서버·브라우저가 준 사유.
+       환영 화면이 보이면 그 자리에, 이미 개요로 바뀌었으면(등록 뒤 실패)
+       개요의 알림 자리에 쓴다 — 머리말에 쓰면 다음 다시 그리기에 지워진다. */
+    const msg = (err instanceof TypeError || !err.message)
+      ? apoT('The demo device could not be loaded.') : err.message;
+    /* 사용자가 지금 **보고 있는** 자리에 쓴다: 환영 화면이 보이면 거기, 고객사 ·
+       장비 화면에서 눌렀으면 그 버튼 옆, 아니면 개요의 알림 자리. */
+    const welcome = document.getElementById('ovEmpty');
+    const custErr = document.getElementById('custDemoErr');
+    if (errBox && welcome && welcome.offsetParent !== null) {
+      errBox.textContent = msg; errBox.classList.remove('hidden');
+    } else if (btn && btn.id === 'custDemoBtn' && custErr) {
+      custErr.textContent = msg; custErr.classList.remove('hidden');
+    } else {
+      window.APO?.onNotice?.(msg);
+    }
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+document.getElementById('ovDemoBtn')?.addEventListener('click', (e) =>
+  loadDemoDevice(e.currentTarget));
+document.getElementById('custDemoBtn')?.addEventListener('click', (e) => {
+  /* 다른 장비가 열려 있을 수 있다 — 데모를 열면 그 장비는 닫힌다(지워지지
+     않는다). 진행 중인 이관 작업이 있으면 업로드 핸들러가 먼저 묻는다. */
+  loadDemoDevice(e.currentTarget);
 });
 
 async function importPolicyCsv(file, type) {
-  if (!file) return;
+  /* 돌려주는 값: 가져왔으면 true, 서버가 거절했으면 false, **아무 일도 일어나지
+     않았으면**(사용자 취소·서버에 닿지 못함) null. 데모 로더처럼 이어서 일하는
+     호출자가 '실패했는데 성공으로 보고'하지 않게 한다(재비판 R1). */
+  if (!file) return false;
   const formData = new FormData();
   formData.append('policy_stats_files', file);
   /* 어느 종류의 정책 통계인지 반드시 알려야 한다. FortiGate는 firewall과
@@ -1812,7 +2219,9 @@ async function importPolicyCsv(file, type) {
       { vdoms: vdoms.join(', ') }), vdoms[0]);
     if (picked === null) {
       apoSetText(policyStatsStatus, 'Import cancelled.');
-      return;
+      /* 취소는 '실패'와 다르다 — null 을 돌려주면 호출자(change 핸들러)가
+         슬롯을 고르기 전 모습으로 되돌린다. */
+      return null;
     }
     formData.append('vdom', picked);
   }
@@ -1826,10 +2235,18 @@ async function importPolicyCsv(file, type) {
   try {
     res = await fetch('/api/policy-stats/import', { method: 'POST', body: formData });
     data = await res.json().catch(() => ({}));
-    if (!fresh()) return;
+    if (!fresh()) return false;
   } catch (err) {
     apoSetText(policyStatsStatus, 'Failed to import {type} CSV (network error)', { type });
-    return;
+    /* 서버에 닿지 못했다 = 아무 일도 일어나지 않았다. null 을 돌려주면 호출자가
+       슬롯을 고르기 전 모습으로 되돌린다 — 안 그러면 미리 적어 둔 새 파일명이
+       앞 파일의 표시·사유와 한 슬롯에 남는다(재비판 R6).
+       다만 **마법사 안에서 고른 사람에게는 말해야 한다** — 사유가 모달 뒤
+       상태줄에만 찍혀, 파일을 골랐는데 아무 반응이 없었다(재비판 R7). */
+    document.dispatchEvent(new CustomEvent('apo:wizard-note', { detail: {
+      kind: type === 'FW' ? 'firewall' : 'proxy',
+      text: policyStatsStatus.textContent } }));
+    return null;
   }
 
   if (!res.ok) {
@@ -1839,16 +2256,17 @@ async function importPolicyCsv(file, type) {
     /* 실패가 화면 밖에 있으면 없는 것과 같다 — 파일을 고른 그 슬롯이
        정상일 때와 똑같이 보였고, 사유는 뷰포트 아래 127px 지점에 있었다
        (라운드 23 실측). 슬롯 자체에 실패를 적고 그 자리로 데려간다. */
-    const slot = type === 'FW' ? selectedFwCsvName : selectedProxyCsvName;
-    if (slot) {
-      slot.textContent = `${file.name} — ${apoT('not imported')}`;
-      slot.classList.add('is-error');
-    }
+    apoSlotReject(type === 'FW' ? selectedFwCsvName : selectedProxyCsvName,
+                  `${file.name} — ${apoT('not imported')}`, msg);
     policyStatsStatus.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    return;
+    /* 마법사가 열려 있으면 그 상태줄도 다시 그리게 한다 — 성공 경로만
+       신호를 보내서, 거절된 CSV 의 사유가 모달 뒤에만 찍혔다(재비판 R1). */
+    announceSourceState();
+    return false;
   }
-  [selectedFwCsvName, selectedProxyCsvName].forEach((el) =>
-    el?.classList.remove('is-error'));
+  /* 이 종류의 슬롯만 — 다른 쪽 표시는 다른 파일의 것이다(방화벽 CSV 의
+     '값 없음'이 프록시 CSV 를 올리자 색만 사라졌다, 재비판 R2). */
+  apoResetPickMarks(type === 'FW' ? selectedFwCsvName : selectedProxyCsvName);
 
   // 화면 쪽 병합도 **서버와 같은 규칙**을 따른다(사용량 칩·근거 패널·정책
   // 표가 이 dict 를 본다). 라운드 58: 세 가지가 갈라져 있었다 —
@@ -1939,6 +2357,29 @@ async function importPolicyCsv(file, type) {
   window.APO?.onUsage?.(_statsCount(currentRuntimeStats),
     String((currentRuntimeStats || {})._vdom || ''),
     _statsUsable(currentRuntimeStats, currentView));
+  /* **열을 안 켠 CSV 는 여기서 말한다.** 행은 맞는데 hit count·last used 값이
+     하나도 없는 파일은 서버가 거절하지 않는다(번호는 읽혔으니까). 그런데
+     화면이 "적용됨"이라고만 하면, Hit Count·Last Used 열을 끈 채 내보낸
+     사용자는 점검을 돌리고 개요 아래쪽을 볼 때까지 모른다 — 안내문만 있고
+     감지가 없었다(재비판 R1, Jayden 이 따로 짚은 바로 그 실수). 값이 있는
+     행 수는 근거 패널이 쓰는 것과 같은 함수로 센다. */
+  /* 판단 단위는 **이 파일**이다. 장비 전체로 세면 방화벽 CSV 가 멀쩡할 때
+     값 없는 프록시 CSV 가 조용히 통과한다(재비판 R2). */
+  const _fileRows = Object.values(data.runtime_stats || {});
+  if (_fileRows.length && !_fileRows.some(_rowHasUsage)) {
+    const slot = type === 'FW' ? selectedFwCsvName : selectedProxyCsvName;
+    if (slot) {
+      slot.textContent = `${file.name} — ${apoT('no hit count / last used values')}`;
+      slot.classList.add('is-warn');
+    }
+    /* i18n-dynamic: 조건부로 이어붙는 문장 — 조각마다 apoT 를 지난다. */
+    policyStatsStatus.textContent += ' ' + apoT(
+      'Warning: the rows matched, but none carries a hit count or a last-used '
+      + 'date. The Hit Count and Last Used columns were probably off when '
+      + 'this was exported — turn them on and export again (see "How to get '
+      + 'this CSV from the FortiGate").');
+    document.getElementById('csvHowto')?.setAttribute('open', '');
+  }
   announceSourceState();
   await rerenderWithRuntimeStats();
   /* **막대에 내용을 만들어 주는 유일한 조작이 이것이다.** 장비를 열 때만
@@ -1963,6 +2404,7 @@ async function importPolicyCsv(file, type) {
       }
     }
   }
+  return true;
 }
 
 document.getElementById('csvClearBtn')?.addEventListener('click', async () => {
@@ -1991,6 +2433,7 @@ document.getElementById('csvClearBtn')?.addEventListener('click', async () => {
     currentCsvMeta = [];
     fwCsvSummary = null;
     proxyCsvSummary = null;
+    apoResetPickMarks(selectedFwCsvName, selectedProxyCsvName);
     if (selectedFwCsvName) selectedFwCsvName.textContent = apoT('No file selected');
     if (selectedProxyCsvName) selectedProxyCsvName.textContent = apoT('No file selected');
     renderPolicyCsvSummary();
@@ -2014,14 +2457,21 @@ document.getElementById('csvClearBtn')?.addEventListener('click', async () => {
 
 fwPolicyCsvFile.addEventListener('change', async () => {
   const file = fwPolicyCsvFile.files?.[0];
+  const _before = apoSlotSnapshot(selectedFwCsvName);
   if (selectedFwCsvName) selectedFwCsvName.textContent = file ? file.name : 'No file selected';
-  await importPolicyCsv(file, 'FW');
+  if ((await importPolicyCsv(file, 'FW')) === null) apoSlotRestore(selectedFwCsvName, _before);
+  /* 입력값을 비운다 — 남겨 두면 "열을 켜고 다시 내보낸" **같은 이름의 파일**을
+     골라도 change 가 안 떠 아무 일도 일어나지 않는다(재비판 R2: 값 없음 경고
+     뒤의 재시도, 사용량 지운 뒤, 장비를 오간 뒤 모두 막혔다). */
+  fwPolicyCsvFile.value = '';
 });
 
 proxyPolicyCsvFile.addEventListener('change', async () => {
   const file = proxyPolicyCsvFile.files?.[0];
+  const _before = apoSlotSnapshot(selectedProxyCsvName);
   if (selectedProxyCsvName) selectedProxyCsvName.textContent = file ? file.name : 'No file selected';
-  await importPolicyCsv(file, 'Proxy');
+  if ((await importPolicyCsv(file, 'Proxy')) === null) apoSlotRestore(selectedProxyCsvName, _before);
+  proxyPolicyCsvFile.value = '';
 });
 
 async function rerenderWithRuntimeStats() {
@@ -2207,6 +2657,13 @@ function renderActiveTab() {
 
   const items = getFilteredItems();
   apoSetText(tabCount, '{n} item(s)', { n: items.length });
+  /* 칩의 이름도 판정 기준을 따른다 — 기준이 180일인데 '1년 초과'라고 쓰지 않는다 */
+  const _dl = document.querySelector('#filterDormantYear + span');
+  if (_dl) {
+    const n = dormancyDays();
+    if (n === 365) apoSetText(_dl, 'Last Used > 1 year');
+    else apoSetText(_dl, 'Last Used > {n} days', { n });
+  }
 
   const renderers = {
     firewall_policy: renderPolicyTable,
@@ -2258,17 +2715,53 @@ function isDisabledPolicy(item) {
   return String(item.status || '').toLowerCase() === 'disabled';
 }
 
+/* ── 표 필터는 판정과 같은 자를 쓴다 (2026-12-09) ──────────────────────
+   날짜와 스케줄 종료일은 서버가 엔진의 함수로 읽어 행에 실어 준다
+   (last_used_date · schedule_end — policy_renderer._attach_engine_facts).
+   화면이 따로 계산하던 때에는 `20240711` 같은 형식을 못 읽고, onetime
+   스케줄의 실제 종료일을 모르고, Hit=0 인 정책을 휴면에서 빼서 판정 태그
+   'Last Used > 1yr' 와 필터 결과가 달랐다. */
+function todayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/* 미사용 기준(일) — **화면에 떠 있는 판정에 실제로 쓰인 값.**
+   설정 칸을 고치고 아직 다시 판정하지 않은 동안 칸의 값을 읽으면, 필터는 새 기준인데
+   판정 태그는 옛 기준이라 둘이 갈린다(리뷰 게이트 v140). 판정이 한 번도 돌지 않았으면
+   다음 판정이 쓸 값(설정 칸)을 쓴다. */
+let _appliedDormancyDays = null;
+function setAppliedDormancyDays(v) {
+  const n = Number(v);
+  _appliedDormancyDays = Number.isFinite(n) && n >= 1 ? n : null;
+}
+function dormancyDays() {
+  if (_appliedDormancyDays) return _appliedDormancyDays;
+  const v = Number(document.getElementById('thDormancy')?.value);
+  return Number.isFinite(v) && v >= 1 ? v : 365;
+}
+
+function daysSince(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(iso || ''));
+  if (!m) return null;
+  const then = Date.UTC(+m[1], +m[2] - 1, +m[3]);
+  const t = new Date();
+  return Math.round((Date.UTC(t.getFullYear(), t.getMonth(), t.getDate()) - then) / 86400000);
+}
+
+/* 엔진의 태그 `Last Used > …` 와 같은 식: days/365.25 >= 기준일/365.
+   Hit Count 는 묻지 않는다 — 카운터를 지운 장비는 Hit=0 이어도 마지막 사용일이 남는다. */
 function isDormantOneYear(item) {
-  const hit = Number(item.hit_count || 0);
-  if (hit <= 0) return false;
-  const dt = parseFortiDate(item.last_used);
-  if (!dt) return false;
-  const oneYearAgo = new Date();
-  oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-  return dt < oneYearAgo;
+  const days = daysSince(item.last_used_date);
+  if (days == null) return false;
+  return !(days / 365.25 < dormancyDays() / 365);
 }
 
 function isExpiredSchedulePolicy(item) {
+  /* 서버가 준 종료일(onetime 객체의 실제 종료일 우선, 없으면 이름의 YYMMDD) */
+  if (item.schedule_end !== undefined) {
+    return !!item.schedule_end && item.schedule_end < todayIso();
+  }
   const raw = String(item.schedule || '').trim();
   if (!/^\d{6}$/.test(raw)) return false;
   const yy = Number(raw.slice(0, 2));
@@ -2552,14 +3045,112 @@ renderActiveTab();
 onLangChange(renderActiveTab);
 
 
+/* ── 업데이트 (2026-12-01) ──────────────────────────────────────────────
+   인터넷망·폐쇄망이 같은 updates 폴더로 동작한다(app_update.py). 인터넷 접속은
+   'Get updates from the internet' 를 누를 때뿐이다 — 처음 열 때는 로컬 상태만 읽는다. */
+(() => {
+  const $ = (id) => document.getElementById(id);
+  if (!$('updatesPanel')) return;
+  const fmt = (iso) => (iso ? String(iso).slice(0, 10) : '—');
+  const PROBLEM = SERVER_ERRORS;   /* exe_missing·exe_mismatch·exe_unreadable·manifest_invalid */
+  let last = null;
+  function show(d) {
+    last = d;
+    const date = fmt(d.data?.generated_at);
+    $('updDataDate').textContent = date;
+    if ($('advDataDate')) $('advDataDate').textContent = date;
+    if ($('advDataSource')) $('advDataSource').textContent = d.data?.source === 'downloaded'
+      ? apoT('from the updates folder') : apoT('built into this version of APO');
+    $('updCurrent').textContent = apoT('This is APO {current}', d);
+    /* 실제로 받아 두는 폴더 — 폐쇄망은 바로 이 폴더를 옮긴다(첫 후보가 읽기전용이면 다르다) */
+    $('updFolder').textContent = d.write_folder || (d.folders || [])[0] || '—';
+    const a = d.app || {};
+    $('updRestartBtn').classList.toggle('hidden', !(a.ready && d.can_restart));
+    $('updAppState').classList.toggle('is-warn', !!a.after_entitlement);
+    $('updAppState').textContent = a.ready
+      ? apoT('APO {version} is ready in the updates folder.', a)
+        + (a.after_entitlement ? ' ' + apoT('It was released after your included updates ended ({date}) — exports will stay locked in it until you renew.', { date: a.entitlement_ends }) : '')
+        + (d.can_restart ? '' : ' ' + apoT('Copy that file from the updates folder into the APO folder and run it to switch.'))
+      : (PROBLEM[a.problem_key] ? apoT(PROBLEM[a.problem_key], { file: a.problem_file })
+         : a.problem || apoT('No newer version is in the updates folder.'));  /* i18n-dynamic: 서버 문장 */
+    window.APO?.onUpdateReady?.(a.ready ? a.version : '');
+  }
+  async function load(url, opts) {
+    const r = await fetch(url, opts);
+    let d = {};
+    try { d = await r.json(); } catch (_) {}
+    if (!r.ok) throw new Error(serverMsg(d, 'Update failed'));
+    return d;
+  }
+  const say = (msg, bad) => { $('updStatus').textContent = msg; $('updStatus').classList.toggle('is-error', !!bad); };
+  async function refresh() { try { show(await load('/api/updates')); } catch (_) {} }
+  /* 데이터가 바뀌었으면 화면에 떠 있는 권고 결과도 새 데이터로 다시 낸다 — 날짜만 바뀌고
+     결과는 옛 데이터인 채 남으면 최신처럼 보인다(재비판 R34) */
+  function rerunAdvisor() {
+    if ($('advisorResultCard') && $('advisorResultCard').style.display !== 'none') $('advisorRunBtn')?.click();
+  }
+
+  $('updOnlineBtn').addEventListener('click', async (e) => {
+    const btn = e.currentTarget; btn.disabled = true;
+    /* 두 단계는 따로 실패한다 — 데이터 받기가 실패해도 새 버전 확인은 한다(재비판 R31) */
+    const notes = [];
+    let bad = false, d1 = null;
+    try {   /* 무슨 일이 있어도 버튼은 되살린다(finally — 리뷰 게이트 v139) */
+    try {
+      say(apoT('Downloading the latest advisory data...'));
+      d1 = await load('/api/advisory/data/update', { method: 'POST' });
+      notes.push(d1.installed ? apoT('Advisory data updated.') : apoT('Advisory data is already the latest.'));
+    } catch (err) { bad = true; notes.push(err.message || apoT('Update failed')); }
+    try {
+      say(apoT('Checking for a new version...'));
+      const d2 = await load('/api/updates/download-app', { method: 'POST' });
+      const dl = d2.download || {};
+      notes.push(dl.already_ready ? apoT('APO {version} is ready in the updates folder.', { version: dl.latest })
+                 : dl.newer ? apoT('APO {latest} downloaded.', dl)
+                 : apoT('You have the latest version.'));  /* 확인서 없음(404)도 여기 */
+      show(d2);
+    } catch (err) { bad = true; notes.push(err.message || apoT('Update failed')); refresh(); }
+    /* 폐쇄망에서는 두 단계가 같은 '연결할 수 없음' 문장으로 실패한다 — 한 번만 */
+    say([...new Set(notes)].join(' '), bad);
+    if (d1?.installed) rerunAdvisor();
+    } finally { btn.disabled = false; }
+  });
+  $('updRescanBtn').addEventListener('click', async () => {
+    const before = last?.data?.generated_at;
+    try {
+      const d = await load('/api/updates/rescan', { method: 'POST' });
+      show(d);
+      /* 무엇이 바뀌었는지 말한다 — '확인했습니다'만으로는 적용됐는지 알 수 없다(R34) */
+      const changed = !!last && d.data?.generated_at !== before;
+      say(changed ? apoT('Advisory data updated.')
+          : d.app?.ready ? apoT('Checked the updates folder.')
+          : apoT('Checked the updates folder — no newer files were found.'));
+      if (changed) rerunAdvisor();
+    } catch (err) { say(err.message, true); }
+  });
+  $('updRestartBtn').addEventListener('click', async (e) => {
+    const a = last?.app || {};
+    if (a.after_entitlement && !confirm(apoT('This version was released after your included updates ended. Exports will stay locked in it until you renew. Switch anyway?'))) return;
+    /* await 뒤에는 e.currentTarget 이 null 이다 — 미리 잡아 둔다(재비판 R32: 실패 뒤
+       버튼이 영영 꺼진 채 남고 화면도 '준비됨'으로 남았다) */
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const d = await load('/api/updates/apply-app', { method: 'POST' });
+      /* 새 버전이 자기 창과 브라우저 탭을 연다 — 이 탭이 다시 불러오면 탭이 둘이
+         되고, 새 버전이 뜨기 전이면 '연결할 수 없음'이 뜬다(재비판 R22). */
+      say(apoT('APO {started} is starting in its own window and will open a new tab. You can close this tab.', d));
+    } catch (err) { say(err.message, true); btn.disabled = false; refresh(); }
+  });
+  refresh();
+})();
+
 /* APO License Gate & Modal */
-/* 티어별 체크아웃. 웹훅은 상품명에 MSP/Consultant가 들어가면 tier=msp 키를
-   발급하므로, 화면은 올바른 상품으로 보내기만 하면 된다.
-   MSP URL이 아직 안 채워졌으면 스토어 첫 화면으로 보낸다 — 깨진 체크아웃보다
-   낫고, 거기서 상품을 고르면 결과는 같다. */
-const LEMON_CHECKOUT_URL = 'https://choiceguidelab.lemonsqueezy.com/checkout/buy/1c83b59f-7f23-4899-a173-dc43d1c7bce6';
-const LEMON_CHECKOUT_URL_MSP = 'https://choiceguidelab.lemonsqueezy.com/checkout/buy/19b221bc-420d-4a41-8212-fef57fd267bd';
-const LEMON_STORE_URL = 'https://choiceguidelab.lemonsqueezy.com/';
+/* 구매는 **우리가 가진 고정 주소**를 거친다(2026-12-01). 결제사 주소를 앱에 박아
+   두면 결제사를 바꿀 때 이미 배포된 모든 버전의 구매 버튼이 죽는다 — Lemon
+   Squeezy 는 2027-03-31 에 결제를 멈추고 자동 전환을 해 주지 않는다. 그 페이지가
+   tier(single|msp)를 지금의 결제사 상품으로 보내고 이메일을 미리 채운다. */
+const APO_BUY_URL = 'https://choiceguidelab.com/apo-buy/';
 
 let _licensed = null;  // null=미확인, true/false
 /* 자격을 잃은 이유(서버가 준 문장). 모달·설정 화면이 그대로 보여준다. */
@@ -2578,7 +3169,7 @@ async function alertApiError(res, fallback) {
 
 // 유료 게이트가 걸린 export는 전부 여기 있어야 한다 — 빠지면 잠금 표시도
 // 안 붙고, 키 등록 후 원래 누르려던 export로 되돌아가지도 않는다.
-const EXPORT_BTN_IDS = ['downloadCsvBtn', 'downloadWorkbookBtn', 'sevExportBtn',
+const EXPORT_BTN_IDS = ['downloadCsvBtn', 'downloadWorkbookBtn', 'sevExportBtn', 'apExportBtn',
                         'remExportCsvBtn', 'remExportJsonBtn', 'auditExportBtn',
                         // diff 워크북 — 서버 402 게이트(라운드 71)의 화면 반쪽.
                         // 빠지면 잠금 표시가 안 붙고 402 가 막다른 길이 된다
@@ -2692,13 +3283,9 @@ document.getElementById('licBuyBtn')?.addEventListener('click', () => {
     if (inp) { inp.focus(); inp.style.borderColor = 'rgba(214,43,32,.6)'; }
     return;
   }
-  const tier = document.querySelector('input[name="apoTier"]:checked')?.value || 'single';
-  const base = tier === 'msp' ? (LEMON_CHECKOUT_URL_MSP || LEMON_STORE_URL)
-                              : LEMON_CHECKOUT_URL;
-  // 스토어 첫 화면에는 email 프리필이 안 먹는다 — 붙이면 지저분한 쿼리만 남는다.
-  const url = base.includes('/checkout/buy/')
-    ? `${base}?checkout[email]=${encodeURIComponent(email)}`
-    : base;
+  const tier = document.querySelector('input[name="apoTier"]:checked')?.value === 'msp'
+    ? 'msp' : 'single';
+  const url = `${APO_BUY_URL}?tier=${tier}&email=${encodeURIComponent(email)}`;
   // 팝업 차단 우회: 같은 탭에서 이동 후 바로 복귀 가능하도록 새 탭으로 직접 이동
   const a = document.createElement('a');
   a.href = url;
@@ -2729,6 +3316,14 @@ async function downloadSampleReport(btn) {
 ['licSampleBtn', 'setSampleBtn'].forEach(id => {
   const b = document.getElementById(id);
   if (b) b.addEventListener('click', () => downloadSampleReport(b));
+});
+
+/* 조치 계획 화면의 내보내기는 점검 결과의 그것을 **부른다**(같은 워크북 —
+   Action Plan 시트가 거기 들어 있다). 따로 구현하면 두 경로가 갈린다. 잠금
+   표시와 라이선스 안내는 EXPORT_BTN_IDS 가 맡는다. */
+document.getElementById('apExportBtn')?.addEventListener('click', (e) => {
+  if (e.currentTarget.hasAttribute('data-license-locked')) return;   // 문서 수준 핸들러가 모달을 띄운다
+  document.getElementById('sevExportBtn')?.click();
 });
 
 // 앱 시작 시 버튼 먼저 비활성화 → 라이선스 확인 후 활성화
@@ -2868,6 +3463,7 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
      변경을 찾아 헤맸다(라운드 19 지적). 사실만 말한다. */
   function resetSeverityResults(reason) {
     sevData = null;
+    _assessedRangesSig = null;
     window.__sevHasData = false;
     /* **앞 장비의 수치를 남기지 않는다.** 대역 0건 안내가 "336건 중 256건이
        판정 불가" 를 말하는데, 이 두 값을 안 지워서 **한 번도 판정한 적 없는
@@ -2918,11 +3514,6 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
     apoSetText(advSt, currentView
       ? 'Click Analyze to check this firmware against known issues.'
       : 'Load a Config File and click Analyze.');
-    /* FQDN 문구는 **여기서 쓰지 않는다.** 장비 종속 상태이므로 주인은
-       adoptDeviceSession 하나다. 여기서 무조건 '지워졌다'로 덮었더니, 서버가
-       그 장비의 캐시를 복원해 판정에 실제로 쓰고 있는데도(capture_used=true)
-       화면은 FQDN 정책을 판정할 수 없다고 말했다(라운드 23 실측). 주인이
-       둘이면 호출 순서가 이기고, 그 순서는 경로마다 다르다. */
     document.querySelectorAll('.sev-subtab-btn').forEach(b =>
       b.classList.toggle('active', b.dataset.sevTab === 'firewall'));
     /* **상태를 지우는 것과 화면을 지우는 것은 다른 일이다.** v129 는 전역
@@ -2978,8 +3569,16 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
     return true;
   }
 
+  /* 점검에 **쓴** 대역 목록의 지문. 개수로 견주면 대역 하나를 다른 것으로
+     바꿔도 모르고, 넣었다 뺀 것은 영영 낡았다고 한다(재비판 R2). */
+  let _assessedRangesSig = null;
+  /* 정렬한다: 판정은 대역의 **집합**으로 하고, 칩을 지웠다 다시 넣으면
+     순서만 바뀐다(재비판 R3 — 그것을 낡았다고 했다). */
+  const _rangesSig = () => userRanges.map((r) => r.cidr).sort().join('|');
+
   function renderRangeTags() {
-    window.APO?.onRanges?.(userRanges.length);
+    window.APO?.onRanges?.(userRanges.length,
+      apoRangesStale(currentDeviceId, _assessedRangesSig, _rangesSig()));
     if (!rangeTags) return;
     if (!userRanges.length) {
       /* **판정을 이미 돌렸다면 손실을 수치로 말한다.** "1·2·7 은 그래도
@@ -3253,6 +3852,9 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
 
   function _thSnapshotApplied(){
     _thApplied = JSON.stringify(collectThresholds());
+    /* 표의 Last Used 필터가 이 판정과 같은 기준을 쓰게 한다 — 칩 이름도 다시 그린다 */
+    setAppliedDormancyDays(collectThresholds().dormancy_days);
+    try { if (currentView) renderActiveTab(); } catch (_) {}
     _thShowStale(false);
     const box = document.getElementById('thPreview');
     if (box) box.classList.add('hidden');
@@ -3423,73 +4025,6 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
     el.classList.remove('hidden');
   }
 
-  // FQDN 캐시 덤프 업로드 — 업로드 후 재분류해야 반영된다
-  const fqdnBtn = document.getElementById('fqdnDumpBtn');
-  const fqdnFile = document.getElementById('fqdnDumpFile');
-  const fqdnSt = document.getElementById('fqdnDumpStatus');
-  // 캐시가 갱신되면 곧바로 재분류한다 — 위로 스크롤해 Classify를 다시
-  // 누르게 하면 사용자가 반영 여부를 헷갈린다.
-  async function applyFqdnCache(d, how, fresh) {
-    /* **이 장비가 DNS 캡처를 갖는다고 단언하고 재판정까지 돌린다.** 늦게
-       오면 B 가 캡처를 가졌다고 화면이 말하고, B 를 A 의 근거로 다시
-       판정한다(4라운드 발견 5). 세대는 **호출부가** 요청 직전에 잡아
-       넘긴다 — 여기서 잡으면 방금 잡은 값과 비교하는 셈이라 늘 참이다. */
-    if (fresh && !fresh()) return;
-    currentDeviceHasFqdn = true;
-    announceSourceState();
-    const head = `DNS resolutions ${how}: ${d.names} FQDNs / ${d.ips} IPs (captured ${d.captured_at}).`;
-    if (fqdnSt) fqdnSt.textContent = `${head} Re-classifying...`;
-    await runClassify();
-    /* runClassify는 자기 오류를 삼키므로(상태줄에만 남긴다) 무조건 "적용됨"이라고
-       쓰면, config가 없어 분류가 실패한 상황에서도 커버리지가 열렸다고 알린다.
-       분류 결과가 실제로 생겼는지 보고 문구를 정한다. */
-    if (!fqdnSt) return;
-    /* vdom-dns 를 켠 VDOM 이 있으면 서버가 warning 을 실어 보낸다(라운드 66)
-       — "Applied — assessed" 라고만 말하면 그 VDOM 의 FQDN 정책이 여전히
-       보류라는 사실이 숨는다. i18n-dynamic: 서버 경고 원문 병기. */
-    const tail = d.warning ? ` ${d.warning}` : '';
-    fqdnSt.textContent = (window.__sevHasData
-      ? `${head} Applied — FQDN policies are now assessed.`
-      : `${head} Not applied yet — load a configuration and run the assessment.`)
-      + tail;
-  }
-
-  if (fqdnBtn) fqdnBtn.addEventListener('click', () => fqdnFile?.click());
-  if (fqdnFile) fqdnFile.addEventListener('change', async () => {
-    const f = fqdnFile.files?.[0];
-    if (!f) return;
-    const fd = new FormData();
-    fd.append('dump', f);
-    // 어느 장비의 DNS 스냅샷인지 지목한다 — 대역·CSV와 같은 게이트.
-    if (currentDeviceId) fd.append('device_id', currentDeviceId);
-    if (fqdnSt) fqdnSt.textContent = apoT('Reading the dump...');
-    const fresh = apoStillThisDevice();
-    try {
-      const res = await fetch('/api/fqdn-cache/import', {method: 'POST', body: fd});
-      const d = await res.json();
-      if (!res.ok) throw new Error(serverMsg(d, 'Import failed'));
-      await applyFqdnCache(d, 'loaded from file', fresh);
-    } catch (err) { if (fqdnSt) fqdnSt.textContent = err.message || 'Import failed'; }
-    fqdnFile.value = '';
-  });
-
-  const fqdnFetch = document.getElementById('fqdnFetchBtn');
-  if (fqdnFetch) fqdnFetch.addEventListener('click', async () => {
-    if (fqdnSt) fqdnSt.textContent = apoT('Fetching FQDN resolutions from the device...');
-    fqdnFetch.disabled = true;
-    const fresh = apoStillThisDevice();
-    try {
-      const res = await fetch('/api/fqdn-cache/fetch-device', {
-        method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ device_id: currentDeviceId || undefined }),
-      });
-      const d = await res.json();
-      if (!res.ok) throw new Error(serverMsg(d, 'Fetch failed'));
-      await applyFqdnCache(d, 'fetched from device', fresh);
-    } catch (err) { if (fqdnSt) fqdnSt.textContent = err.message || 'Fetch failed'; }
-    finally { fqdnFetch.disabled = false; }
-  });
-
   function collectThresholds() {
     const out = {};
     for (const [key, el] of Object.entries(thEls)) {
@@ -3523,7 +4058,6 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
              total: reach.total_enabled, skipped: skipped.length });
     let html = '';
     if (unreachable.length) {
-      const cap = reach.fqdn_captured_at;
       html += `<table class="result-table"><thead><tr>
         <th>VDOM</th><th>Policy ID</th><th>Name</th><th>Shadowed By</th><th>Shadower Name</th><th>Shadower Action</th><th>Proof</th>
       </tr></thead><tbody>` + unreachable.map(u => `<tr>
@@ -3535,10 +4069,8 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
         <td>${escapeHtml(u.shadowed_by_action||'')}</td>
         <td>${u.proof === 'config'
               ? '<span title="Provable from the configuration alone">config</span>'
-              : u.proof === 'capture'
-              ? `<span title="Provable as of the DNS cache capture${cap ? ' (' + escapeHtml(cap) + ')' : ''} — FQDN resolutions can change over time">DNS capture</span>`
-              /* 등급이 없거나 모르는 값이면 "config"라고 단정할 수도, 있지도
-                 않은 DNS 수집을 주장할 수도 없다. 모른다고 적고 약한 쪽으로 둔다. */
+              /* 등급이 없거나 모르는 값이면 "config"라고 단정할 수 없다.
+                 모른다고 적고 약한 쪽으로 둔다. */
               : '<span title="The proof grade could not be determined — treat this as time-limited and re-check before removing">unverified</span>'}</td>
       </tr>`).join('') + '</tbody></table>';
     } else {
@@ -3679,6 +4211,8 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
       msp = !!lic.licensed && lic.tier === 'msp';
     } catch (_) {}
     (msp ? controls : locked).style.display = '';
+    /* MSP 는 이 패널이 자기 기능이다 — 펼쳐서 연다(기본은 접힘). */
+    if (msp) { const bp = document.getElementById('batchPanel'); if (bp) bp.open = true; }
     // showLicenseModal()을 그대로 쓴다 — 인라인으로 다시 구현하면 키 입력창
     // 포커스가 빠져 구매 흐름이 한 단계 늘어난다(리뷰 라운드 7).
     document.getElementById('batchSeeLicenseBtn')?.addEventListener('click',
@@ -4430,6 +4964,14 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
   async function runClassify() {
     const _gen = ++_classifyGen;
     const _devGen = window.__apoDeviceGen || 0;
+    /* 이 점검이 쓰는 대역의 지문. 아래에서 서버가 목록을 정규화·중복 제거해
+       돌려주면 **그 목록으로 다시 찍는다** — 판정에 쓰이는 것도, 나중에 견줄
+       화면 칩도 정규화본이다. 보내기 전 값으로 두면 두 지문의 기준이 달라,
+       화면 목록이 정규화돼 있지 않은 날에는 점검 직후부터 '대역이 바뀌었다'가
+       거짓으로 뜬다(리뷰 게이트 v136 지적 — 지금은 목록이 늘 서버 정규화본이라
+       드러나지 않지만 그 전제에 기대면 안 된다). 판정 요청 **앞**에서 찍으므로
+       판정 도중의 편집은 여전히 낡음으로 잡힌다. */
+    let _sigSent = _rangesSig();
     _startClassifyProgress();
     try {
       const rangeRes = await fetch('/api/user-ranges/set',{
@@ -4454,6 +4996,7 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
          서버는 5개로 합쳐 두는 어긋남이 남는다(라운드 16 실측). */
       if (Array.isArray(rangeInfo.user_ranges)
           && !adoptServerRanges(rangeInfo, _devGen)) return;
+      _sigSent = _rangesSig();   // 서버가 인정한(정규화된) 목록 기준으로 다시
       const rejectedRanges = rangeInfo.rejected || [];
       const rejectedMore = (rangeInfo.rejected_total || rejectedRanges.length)
         - rejectedRanges.length;
@@ -4487,6 +5030,7 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
         if (!levels.has(activeSevFilter)) activeSevFilter = null;
       }
       window.__sevHasData = true;   // CSV 임포트 후 자동 재분류 트리거용(스코프 밖 접근)
+      _assessedRangesSig = _sigSent;
       /* **무엇을 근거로 판정했는가.** 조치 계획은 열 때마다 서버가 다시
          계산하는데, 그 사이 사용량 CSV 나 임계값이 바뀌면 같은 정책이 두
          화면에서 다른 등급으로 보인다(2026-08-25 Jayden — 정책 498 이
@@ -4528,6 +5072,7 @@ _diffTimers.push(setTimeout(()=>setDiffProgress(35,"Uploading files...","Sending
       if (_gen !== _classifyGen) return;   // 지나간 시도의 오류는 알릴 곳이 없다
       _stopClassifyProgress();   // 실패해도 타이머가 남으면 안 된다
       window.__sevHasData = false;
+      window.APO?.setFnd?.('policies');   // 사유가 찍히는 카드가 있는 탭(R11)
       /* **네트워크가 끊긴 것을 브라우저 말로 전하면 안 된다.** 서버를 끄고
          판정을 돌리면 상태줄이 "Failed to fetch" 로 굳었다 — 한국어 화면의
          영어이고, 다음에 뭘 하라는 말이 없어 사용자는 버튼만 다시 누른다

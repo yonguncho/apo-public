@@ -179,92 +179,35 @@ def _addr_object_intervals(item: dict) -> list[tuple[int, int]] | None:
     return None
 
 
-def gated_fqdn_names(parsed: dict, snapshot_vdom: str = "") -> set:
-    """스냅샷을 증거로 쓰면 안 되는 FQDN 객체 **이름** 집합.
-
-    게이트는 항목이 아니라 **이름 단위**여야 한다 — 주소 맵은 이름 키로
-    평탄화되므로(마지막 항목 승리), 같은 이름이 게이트/비게이트 VDOM 양쪽에
-    있으면 항목 단위 게이트는 파일 순서에 따라 우회된다: 비게이트 항목이
-    나중이면 게이트 VDOM 정책이 전역 스냅샷으로 'capture 도달불가' **오탐**
-    (오탐 0 위반), 역순이면 비게이트 VDOM 이 커버리지를 잃는다(라운드 65
-    경계값 렌즈 실행 재현). 이름이 한 번이라도 게이트 대상이면 그 이름은
-    스냅샷으로 환원하지 않는다 — 보수 방향만 남긴다.
-
-    snapshot_vdom: 이 스냅샷이 **어느 VDOM 의 해석인가**(수집 스코프).
-    v108 부터 수집이 VDOM 스코프로 조회하므로 스냅샷은 전역이 아닐 수
-    있다 — 스코프 VDOM 이 자체 DNS(vdom-dns)를 쓰면 게이트가 **반전**된다
-    (라운드 70 완성도 렌즈, Jayden 승인): 그 VDOM 의 해석이므로 그 VDOM
-    의 FQDN 객체에는 정당한 증거이고, 다른 VDOM 객체에는 남의 DNS 라
-    증거가 못 된다. 빈 값(전역/덤프/출처 미상)은 종전 규칙 그대로.
-    """
-    _vdd = {str(v).strip().lower()
-            for v in ((parsed.get("meta") or {}).get("vdom_dns_vdoms") or [])}
-    sv = str(snapshot_vdom or "").strip().lower()
-    if sv and sv in _vdd:
-        # 스냅샷 = 자체 DNS VDOM 의 해석 → 그 VDOM 밖에서 한 번이라도
-        # 정의된 이름은 전부 게이트(이름 단위 보수 — 위 평탄화 논리와 동일).
-        return {(i.get("name") or i.get("_edit") or "")
-                for i in parsed.get("firewall_address", []) or []
-                if i.get("type") == "fqdn"
-                and str(i.get("vdom") or "").strip().lower() != sv}
-    if not _vdd:
-        return set()
-    return {(i.get("name") or i.get("_edit") or "")
-            for i in parsed.get("firewall_address", []) or []
-            if i.get("type") == "fqdn"
-            and str(i.get("vdom") or "").strip().lower() in _vdd}
-
-
-def build_address_map(parsed: dict, fqdn_map: dict | None = None,
-                      capture_names: set | None = None,
-                      snapshot_vdom: str = ""
+def build_address_map(parsed: dict, *, exclude_unknown: bool = True
                       ) -> dict[str, list[tuple[int, int]] | None]:
     """주소·주소그룹 이름 -> IP 구간 목록(환원 불가 시 None).
 
-    fqdn_map(dnsproxy 캐시)이 있으면 type=fqdn 객체를 그 스냅샷 IP로
-    환원한다. 이렇게 환원된 이름(과 이를 포함한 그룹)은 capture_names에
-    기록된다 — 이 이름이 판정에 쓰이면 증명 등급이 'config'가 아니라
-    'capture'(수집 시점 기준)로 떨어져야 하기 때문이다.
+    **FQDN 은 IP 로 풀지 않는다**(2026-11-25 Jayden: "목적지가 IP 인 경우 IP 로만,
+    FQDN 인 경우 URL 로만 본다"). FQDN 객체는 여기서 None 으로 남고, 비교는
+    build_fqdn_atoms 가 config 의 FQDN 문자열로 한다. 예전에는 장비의 DNS 캐시
+    스냅샷으로 FQDN 을 IP 로 풀어 IP 대역 정책과 견줬는데, 해석은 바뀌므로 그
+    증명은 수집 시점에만 참이었고 거기에 '끄라'는 명령이 붙었다 — 기능째 뺐다.
     """
     out: dict[str, Any] = {}
-    fqdn_map = fqdn_map or {}
-    # **자체 DNS(vdom-dns)를 쓰는 VDOM 의 FQDN 객체는 스냅샷으로 환원하지
-    # 않는다.** FQDN 해석은 DNS 설정을 따르는데, vdom-dns 를 켠 VDOM 은
-    # 전역과 다른 서버를 쓸 수 있다 — 그 VDOM 정책의 '도달불가' 증거로
-    # 전역 스냅샷을 쓰면 오탐이 될 수 있다(라운드 64, Jayden 승인: config
-    # 의 vdom-dns 사실로 판정. 어느 VDOM 도 안 켰으면 해석 공통 확정이라
-    # 다중 VDOM 에서도 전면 적용 — 라운드 57 의 일괄 억제를 대체).
-    _gated = gated_fqdn_names(parsed, snapshot_vdom)
     for item in parsed.get("firewall_address", []) or []:
         name = item.get("name") or item.get("_edit") or ""
         if not name:
             continue
-        iv = _addr_object_intervals(item)
-        used_capture = False
-        if (iv is None and fqdn_map and item.get("type") == "fqdn"
-                and name not in _gated):
-            dom = str(item.get("fqdn", "")).lower().strip().strip(".")
-            ips = fqdn_map.get(dom)
-            if ips:
-                try:
-                    iv = _merge_intervals(
-                        [(int(ipaddress.IPv4Address(x)),) * 2 for x in ips])
-                    used_capture = True
-                except ipaddress.AddressValueError:
-                    iv = None
-        out[name] = iv
-        # 같은 이름이 config로 재정의되면(다중 VDOM 평탄화 등) capture 표식을
-        # 거둔다 — 실제 판정에 쓰이는 값이 config이면 등급도 config다(재비판).
-        if capture_names is not None:
-            if used_capture:
-                capture_names.add(name)
-            else:
-                capture_names.discard(name)
+        out[name] = _addr_object_intervals(item)
 
     groups = {
         (g.get("name") or g.get("_edit") or ""): (g.get("member") or [])
         for g in parsed.get("firewall_addrgrp", []) or []
     }
+    # exclude_unknown=False 는 **가려지는 쪽**에서만 쓴다: 실제 범위(멤버 − 제외)는
+    # 멤버 합집합보다 좁거나 같으므로, 합집합이 덮이면 실제도 덮인다(재비판 R18).
+    excluded = excluded_group_names(parsed) if exclude_unknown else set()
+    # **같은 이름이 주소이면서 그룹이기도 하면** 정책이 어느 쪽을 가리키는지 표만으로
+    # 모른다. 주소를 먼저 넣으면 그룹 조회가 그 주소를 돌려줘, VDOM 의 좁은 그룹
+    # 대신 공용의 넓은 주소로 비교했다(재비판 R19). 그런 이름은 모르는 것으로 둔다.
+    for _dup in set(out) & set(groups):
+        out[_dup] = None
 
     def resolve_group(name: str, stack: frozenset[str]) -> list[tuple[int, int]] | None:
         if name in out:
@@ -272,14 +215,15 @@ def build_address_map(parsed: dict, fqdn_map: dict | None = None,
         members = groups.get(name)
         if members is None or name in stack:
             return None          # 미정의 객체 또는 순환 참조
+        if name in excluded:
+            out[name] = None     # '멤버 − 제외 멤버' — 멤버만 보면 실제보다 넓다
+            return None
         acc: list[tuple[int, int]] = []
         for m in members:
             r = resolve_group(m, stack | {name})
             if r is None:
                 out[name] = None  # 멤버 하나라도 환원 불가 → 그룹 전체 불가
                 return None
-            if capture_names is not None and m in capture_names:
-                capture_names.add(name)   # capture 멤버 포함 → 그룹도 capture
             acc.extend(r)
         out[name] = _merge_intervals(acc)
         return out[name]
@@ -287,6 +231,128 @@ def build_address_map(parsed: dict, fqdn_map: dict | None = None,
     for gname in groups:
         resolve_group(gname, frozenset())
     return out
+
+
+def excluded_group_names(parsed: dict) -> set:
+    """`set exclude enable` 인 주소 그룹 이름.
+
+    그런 그룹의 실제 범위는 '멤버 − 제외 멤버'다. 멤버만 보고 넓게 잡으면 그
+    그룹을 쓰는 위 정책이 아래의 살아 있는 정책을 덮는다고 말하게 된다 —
+    오탐이고, 거기에 '끄라'는 명령이 붙는다(재비판 R17). 빼는 연산을 정확히
+    모델링하는 대신 **비교하지 않는다**(건너뜀, 사유 표시).
+    """
+    return {(g.get("name") or g.get("_edit") or "")
+            for g in parsed.get("firewall_addrgrp", []) or []
+            if str(g.get("exclude", "")).strip().lower() == "enable"}
+
+
+def build_fqdn_atoms(parsed: dict, addr_map: dict, *, exclude_unknown: bool = True) -> dict:
+    """IP 로 환원되지 않는 이름 중 **FQDN 객체 이름으로 비교할 수 있는 것**.
+
+    반환: 이름 -> (IP 구간 목록, frozenset(FQDN 원자)). 원자는 `fqdn:<도메인>`.
+
+    **왜 IP 를 몰라도 되는가** (2026-11-24 Jayden: "어차피 FQDN 주소로 매칭한다.
+    실제 IP 는 동적으로 변할 수 있어서 알 필요 없다").
+    도달 불가의 증명은 "아래 정책이 매칭할 수 있는 패킷이 전부 위 정책에 먼저
+    걸린다"이다. 두 정책이 **같은 FQDN 객체**를 가리키면, 그 객체가 지금 어떤
+    IP 로 풀려 있든 두 정책이 보는 주소 집합은 언제나 같다 — 장비는 객체
+    하나에 해석 결과 하나를 들고 있다. 그래서 포함 관계는 이름만으로 성립하고,
+    IP 가 바뀌어도 깨지지 않는다(DNS 스냅샷으로 한 증명은 수집 시점까지만 참이다).
+
+    **비교 기준은 FQDN 문자열(도메인)이다** (2026-11-25 Jayden: "FQDN URL 로만
+    비교해도 된다. 이건 config 에 나와 있다"). 객체 이름이 달라도 `set fqdn` 값이
+    같으면 같은 목적지로 본다 — 첫 판은 객체 이름이 같을 때만 인정했는데,
+    같은 도메인을 이름만 다르게 두 번 등록한 중복 정책을 놓쳤다. 대소문자와
+    끝의 점은 무시한다(DNS 이름은 대소문자를 가리지 않는다).
+
+    **보수 규칙** — 틀리면 살아 있는 정책을 죽었다고 말하게 되므로:
+      * exact FQDN(type=fqdn)만. wildcard-FQDN·geography 는 건드리지 않는다.
+      * 같은 이름이 여러 번 정의돼 있고(다중 VDOM 평탄화) 그중 하나라도 FQDN 이
+        아니면 원자로 쓰지 않는다. 전부 FQDN 인데 도메인이 서로 다르면, 어느
+        정의가 이 정책의 것인지 표에서 알 수 없으므로 그 이름은 **이름으로만**
+        비교한다(`name:<객체 이름>` — 같은 VDOM 안에서는 같은 객체다).
+      * 그룹은 이름이 **한 번만** 정의돼 있을 때만 펼친다 — VDOM 마다 멤버가
+        다른 같은 이름의 그룹을 한 표로 합치면 남의 멤버로 비교하게 된다.
+      * FQDN 원자는 IP 구간과 비교하지 않는다: "이 FQDN 이 저 서브넷 안에
+        있다"는 이름만으로는 알 수 없다.
+    """
+    kinds: dict[str, set] = {}
+    domains: dict[str, set] = {}
+    for item in parsed.get("firewall_address", []) or []:
+        name = item.get("name") or item.get("_edit") or ""
+        if name:
+            kinds.setdefault(name, set()).add(item.get("type", "ipmask"))
+            if item.get("type") == "fqdn":
+                domains.setdefault(name, set()).add(
+                    str(item.get("fqdn") or "").strip().strip(".").lower())
+    out: dict[str, Any] = {}
+    for n, ks in kinds.items():
+        if ks != {"fqdn"} or addr_map.get(n) is not None:
+            continue
+        doms = domains.get(n) or set()
+        atom = ("fqdn:" + next(iter(doms))) if (len(doms) == 1 and "" not in doms)             else ("name:" + n)
+        out[n] = ([], frozenset([atom]))
+
+    group_defs: dict[str, list] = {}
+    for g in parsed.get("firewall_addrgrp", []) or []:
+        gname = g.get("name") or g.get("_edit") or ""
+        if gname:
+            group_defs.setdefault(gname, []).append(g.get("member") or [])
+    excluded = excluded_group_names(parsed) if exclude_unknown else set()
+    # 같은 이름이 주소이면서 그룹이기도 하면(다른 VDOM 에서) 어느 쪽인지 표만으로는
+    # 모른다 — 원자로 쓰지 않는다(재비판 R17).
+    for n in list(out):
+        if n in group_defs:
+            del out[n]
+
+    def resolve(name: str, stack: frozenset):
+        if name in out:
+            return out[name]
+        iv = addr_map.get(name)
+        if iv is not None and name not in group_defs:
+            return (iv, frozenset())
+        defs = group_defs.get(name)
+        if not defs or len(defs) != 1 or name in stack or name in kinds \
+                or name in excluded:
+            return None           # 미정의·순환·중복 정의·주소와 이름이 겹침·제외 멤버
+        acc: list = []
+        atoms: set = set()
+        for m in defs[0]:
+            r = resolve(m, stack | {name})
+            if r is None:
+                return None
+            acc.extend(r[0])
+            atoms |= r[1]
+        if not atoms:
+            return None           # FQDN 이 없는 그룹은 기존 경로(IP 구간)의 일이다
+        out[name] = (_merge_intervals(acc), frozenset(atoms))
+        return out[name]
+
+    for gname in list(group_defs):
+        if addr_map.get(gname) is None:
+            resolve(gname, frozenset())
+    return out
+
+
+def _policy_addr_symbolic(names, addr_map: dict, atom_map: dict):
+    """IP 구간으로 못 푼 주소 목록을 (구간, FQDN 이름 집합)으로 푼다. 못 풀면 None.
+
+    FQDN 원자가 하나도 없으면 None — 그 경우는 기존 경로가 이미 답했다.
+    """
+    acc: list = []
+    atoms: set = set()
+    for n in names or []:
+        r = atom_map.get(n)
+        if r is None:
+            iv = addr_map.get(n)
+            if iv is None:
+                return None
+            r = (iv, frozenset())
+        acc.extend(r[0])
+        atoms |= r[1]
+    if not atoms:
+        return None
+    return _merge_intervals(acc), frozenset(atoms)
 
 
 def _parse_ip_or_range(text: str):
@@ -518,6 +584,9 @@ def build_service_map(parsed: dict):
         (g.get("name") or g.get("_edit") or ""): (g.get("member") or [])
         for g in parsed.get("firewall_service_group", []) or []
     }
+    # 서비스와 서비스 그룹이 같은 이름이면 어느 쪽인지 모른다(재비판 R19 — 주소와 같은 이유)
+    for _dup in set(out) & set(groups):
+        out[_dup] = None
 
     def resolve_group(name: str, stack: frozenset[str]):
         if name in out:
@@ -642,96 +711,44 @@ def _policy_dst_space(names: list[str], addr_map: dict, vip_map: dict):
 
 def _addr_fail_reason(names, addr_map: dict, vip_map: dict, dns_names: set,
                       side: str, dns_info: dict | None = None,
-                      fqdn_map: dict | None = None,
-                      gated_names: set | None = None,
-                      group_members: dict | None = None,
-                      snapshot_vdom: str = "") -> str:
-    """환원 실패 사유를 정확히 말한다 — 'DNS라서 원리적으로 불가'와
-    '이 config에 정의가 없음'과 'VIP 형태상 불가'는 다른 사실이다.
-
-    **DNS 계열 안에서도 셋을 구분한다.** 셋을 뭉뚱그려 '덤프를 올리라'고
-    했더니, 장비에서 수집까지 마친 사용자가 이미 한 일을 다시 하라는 안내를
-    받았다. 게다가 wildcard-FQDN·geography 는 어떤 덤프로도 환원되지 않는데
-    같은 문장을 받아, 하면 될 일처럼 보였다(Jayden 실사용 지적).
-    """
+                      atom_map: dict | None = None,
+                      excluded: set | None = None) -> str:
+    """비교하지 못한 사유를 정확히 말한다 — '런타임에 정해지는 객체'와
+    '이 config 에 정의가 없음'과 'VIP 형태상 불가'는 다른 사실이다."""
     dns_info = dns_info or {}
-    fqdn_map = fqdn_map or {}
-    gated_names = gated_names or set()
-    group_members = group_members or {}
-    for n in names or []:
+    atom_map = atom_map or {}
+    names = list(names or [])
+    if any(n in atom_map for n in names) and any(n in vip_map for n in names):
+        return (f"{side} address mixes an FQDN with a VIP — not compared "
+                "(VIP traffic is matched after NAT)")
+    excluded = excluded or set()
+    for n in names:
         if str(n).lower() in ("all", "any"):
             continue
+        if n in excluded:
+            return (f"{side} address group '{n}' excludes some members "
+                    "(exclude-member) — not compared")
         if n in dns_names:
-            kind, domain = dns_info.get(n, ("fqdn", ""))
+            kind, _domain = dns_info.get(n, ("fqdn", ""))
             if kind != "fqdn":
-                # 와일드카드·지역·동적 객체는 해석 스냅샷이 있어도 못 줄인다.
                 return (f"{side} address is a {kind} object — it is decided at "
-                        "runtime and cannot be reduced offline. A DNS capture "
-                        "does not help with this type.")
-            if n in gated_names:
-                # vdom-dns 게이트로 제외된 이름. 문구는 **이름의 사실**만
-                # 말한다 — "이 정책의 VDOM 이 vdom-dns 를 쓴다"고 쓰면 이름을
-                # 공유하는 **비게이트 VDOM** 정책이 받았을 때 거짓이 되고
-                # (라운드 67, 계약·동적 렌즈 수렴), 완결 지시문("stays
-                # unproven. Re-collecting…")은 universal 지름길 detail 에
-                # 내장될 때 증명문과 자기모순이 됐다(같은 라운드). 명사구형
-                # 으로 어느 문맥에서든 참이 되게 한다.
-                #
-                # 게이트의 **원인이 둘이 됐다**(라운드 70, Jayden 승인):
-                # 스냅샷이 자체 DNS VDOM 스코프로 수집됐으면, 제외 사유는
-                # "이름이 vdom-dns VDOM 에 있어서"가 아니라 "스냅샷이 그
-                # VDOM 의 해석이라 밖에서는 증거가 못 돼서"다.
-                _sv = str(snapshot_vdom or "").strip()
-                if _sv:
-                    return (f"{side} address is the FQDN '{domain or n}' — "
-                            "the loaded DNS snapshot was collected from VDOM "
-                            f"'{_sv}', which uses its own DNS (vdom-dns), so "
-                            "it is not used as evidence for names outside "
-                            "that VDOM (their resolution may differ) and this "
-                            "name cannot be reduced offline")
-                return (f"{side} address is the FQDN '{domain or n}', a name "
-                        "defined in a VDOM that uses its own DNS (vdom-dns) — "
-                        "the device-wide DNS snapshot is not used as evidence "
-                        "for this name by design (its resolution there may "
-                        "differ from the global DNS), so it cannot be reduced "
-                        "offline")
-            if fqdn_map:
-                return (f"{side} address is the FQDN '{domain or n}', and the "
-                        "DNS capture in use has no entry for it. A FortiGate "
-                        "resolves an FQDN object only after traffic uses it — "
-                        "collect again once this rule has seen traffic.")
-            return (f"{side} address is the FQDN '{domain or n}' — collect from "
-                    "the device (or upload a 'diagnose test application "
-                    "dnsproxy 6' dump) so APO knows what it resolves to.")
+                        "runtime and cannot be compared offline")
+            if n in atom_map:
+                continue          # FQDN 은 문자열로 비교된다 — 막은 것은 다른 멤버다
+            return (f"{side} address name '{n}' is defined more than once with "
+                    "different object types in this configuration, so it is "
+                    "not compared")
         if n in vip_map and vip_map.get(n) is None:
             return (f"{side} address uses a VIP this analysis cannot reduce "
                     "(port-forward, load-balance, or unparsable mappedip)")
-        if n in addr_map and addr_map.get(n) is None:
-            # 그룹 멤버에 vdom-dns 게이트 이름이 있으면 그 사실을 말한다 —
-            # 일반 문구만 내면 "덤프를 올리면 되나" 로 오독된다(라운드 67
-            # 계약·경계값 렌즈, 라운드 68 편입).
-            _gm = set(group_members.get(n) or [])
-            if _gm & gated_names:
-                _sv = str(snapshot_vdom or "").strip()
-                if _sv:
-                    return (f"{side} address group '{n}' contains an FQDN "
-                            "name outside the VDOM the loaded DNS snapshot "
-                            f"was collected from (VDOM '{_sv}', which uses "
-                            "its own DNS, vdom-dns) — that snapshot is not "
-                            "used as evidence for such names, so the group "
-                            "cannot be reduced offline")
-                return (f"{side} address group '{n}' contains an FQDN name "
-                        "defined in a VDOM that uses its own DNS (vdom-dns) — "
-                        "the device-wide DNS snapshot is not used as evidence "
-                        "for that name by design, so the group cannot be "
-                        "reduced offline")
+        if n in addr_map and addr_map.get(n) is None and n not in atom_map:
             return (f"{side} address object (or a member of its group) cannot "
-                    "be reduced to IP ranges — typically an FQDN/geography-type "
+                    "be compared — typically a wildcard-FQDN/geography-type "
                     "member")
-        if n not in addr_map and n not in vip_map:
+        if n not in addr_map and n not in vip_map and n not in atom_map:
             return (f"{side} address references an object not defined in the "
                     "parsed configuration")
-    return f"{side} address cannot be reduced to IP ranges"
+    return f"{side} address cannot be compared"
 
 
 def _may_shadow(p: dict) -> bool:
@@ -818,13 +835,13 @@ def _is_universal(p: dict, svc_map: dict | None = None) -> bool:
 
 def _policy_space(p: dict, addr_map: dict, svc_map: dict,
                   vip_map: dict | None = None, dns_names: set | None = None,
-                  capture_names: set | None = None,
-                  dns_info: dict | None = None, fqdn_map: dict | None = None,
-                  gated_names: set | None = None,
-                  group_members: dict | None = None,
-                  snapshot_vdom: str = ""):
+                  dns_info: dict | None = None, atom_map: dict | None = None,
+                  excluded: set | None = None):
     """정책 -> 매칭 공간 dict. 환원 불가면 (None, 사유)."""
     vip_map = vip_map or {}
+    atom_map = atom_map or {}
+    src_atoms: frozenset = frozenset()
+    dst_atoms: frozenset = frozenset()
     dns_names = dns_names or set()
     for key, why in _UNRESOLVABLE_POLICY_KEYS.items():
         val = p.get(key)
@@ -833,16 +850,24 @@ def _policy_space(p: dict, addr_map: dict, svc_map: dict,
         return None, why
     src = _policy_addr_intervals(p.get("srcaddr"), addr_map)
     if src is None:
+        sym = _policy_addr_symbolic(p.get("srcaddr"), addr_map, atom_map)
+        if sym is not None:
+            src, src_atoms = sym
+    if src is None:
         return None, _addr_fail_reason(p.get("srcaddr"), addr_map, vip_map,
-                                       dns_names, "source", dns_info, fqdn_map,
-                                       gated_names, group_members,
-                                       snapshot_vdom)
+                                       dns_names, "source", dns_info, atom_map,
+                                       excluded)
     dst, uses_vip = _policy_dst_space(p.get("dstaddr"), addr_map, vip_map)
+    # VIP 가 섞인 목적지는 이름 비교로 넘기지 않는다 — DNAT 의미론이 얽힌다.
+    if dst is None and not uses_vip and not any(
+            n in vip_map for n in (p.get("dstaddr") or [])):
+        sym = _policy_addr_symbolic(p.get("dstaddr"), addr_map, atom_map)
+        if sym is not None:
+            dst, dst_atoms = sym
     if dst is None:
         return None, _addr_fail_reason(p.get("dstaddr"), addr_map, vip_map,
                                        dns_names, "destination", dns_info,
-                                       fqdn_map, gated_names, group_members,
-                                       snapshot_vdom)
+                                       atom_map, excluded)
     svc = _policy_service_tuples(p.get("service"), svc_map)
     if svc is None:
         return None, "service cannot be reduced to protocol/port sets (undefined or unsupported object)"
@@ -850,15 +875,14 @@ def _policy_space(p: dict, addr_map: dict, svc_map: dict,
         "srcintf": p.get("srcintf") or [],
         "dstintf": p.get("dstintf") or [],
         "src": src, "dst": dst, "svc": svc,
+        # IP 로 풀리지 않는 FQDN 객체는 **이름으로** 들고 간다(build_fqdn_atoms).
+        "src_atoms": src_atoms, "dst_atoms": dst_atoms,
         # VIP 목적지는 DNAT 이후(mappedip) 공간이다. FortiGate에서 dst=VIP
         # 정책은 해당 VIP로 DNAT된 트래픽만 매칭하므로:
         #  - 이 정책은 일반(비 DNAT) 트래픽의 shadower가 될 수 없다
         #  - 이 정책을 가리는 shadower는 accept여야 한다 (deny는 match-vip
         #    없이 VIP 트래픽을 매칭하지 않는다)
         "vip_dst": uses_vip,
-        # FQDN 캐시로 환원된 이름이 섞이면 이 정책의 판정은 '수집 시점 기준'
-        "capture": any(n in (capture_names or set())
-                       for n in (p.get("srcaddr") or []) + (p.get("dstaddr") or [])),
     }, None
 
 
@@ -924,6 +948,10 @@ def _addr_covers_pre(a: dict, b: dict, key: str) -> bool:
         return True
     if target == UNIVERSE:
         return False
+    # FQDN 이름은 같은 이름으로만 덮인다 — 위 정책의 IP 구간 안에 그 FQDN 이
+    # 들어 있는지는 이름만으로 알 수 없으므로 인정하지 않는다.
+    if not (b.get(key + "_atoms") or frozenset()) <= (a.get(key + "_atoms") or frozenset()):
+        return False
     return _covers_pre(a["_m" + key], b["_m" + key])
 
 
@@ -938,33 +966,72 @@ def _space_covers(a: dict, b: dict) -> bool:
             and _service_covers(a["svc"], b["svc"]))
 
 
-def detect_unreachable(parsed: dict, fqdn_map: dict | None = None,
-                       snapshot_vdom: str = "") -> dict:
+def _scope_to_vdom(parsed: dict, vdom: str) -> dict:
+    """정책을 뺀 객체 목록들을 이 VDOM(과 VDOM 표시 없는 공용 객체)으로 좁힌다.
+
+    단일 VDOM 설정은 모든 항목의 vdom 이 비어 있어 그대로다."""
+    vd = str(vdom or "")
+    out = {}
+
+    def _nm(i):
+        return i.get("name") or i.get("_edit") or ""
+
+    # 같은 이름공간을 나누는 섹션끼리 묶는다 — VDOM 의 그룹 H 는 공용 주소 H 도
+    # 가려야 한다(재비판 R19: 섹션마다 따로 가렸더니 공용 주소가 살아남았다).
+    _NS = ({"firewall_address", "firewall_addrgrp", "firewall_wildcard_fqdn",
+            "firewall_wildcard_fqdn_group"},
+           {"firewall_service_custom", "firewall_service_group"},
+           {"firewall_vip", "firewall_vipgrp"})
+
+    def _own(section: str) -> set:
+        if not vd:
+            return set()
+        secs = next((ns for ns in _NS if section in ns), {section})
+        return {_nm(i) for s in secs for i in (parsed.get(s) or [])
+                if isinstance(i, dict) and str(i.get("vdom") or "") == vd}
+
+    for k, v in parsed.items():
+        if (k != "firewall_policy" and isinstance(v, list) and v
+                and isinstance(v[0], dict)):
+            own_names = _own(k)
+            # **이 VDOM 에서 정의한 이름은 공용 정의가 덮지 못한다.** 표는 이름별
+            # dict 라 마지막 정의가 이기는데, 공용 블록이 파일에서 뒤에 오면 V1 의
+            # /32 를 0.0.0.0/0 으로 덮어 오탐이 났다(재비판 R18).
+            out[k] = [i for i in v if not isinstance(i, dict)
+                      or str(i.get("vdom") or "") == vd
+                      or (str(i.get("vdom") or "") == "" and _nm(i) not in own_names)]
+        else:
+            out[k] = v
+    return out
+
+
+def detect_unreachable(parsed: dict) -> dict:
     """도달 불가 정책 목록과 판정 커버리지를 반환한다.
 
-    fqdn_map: dnsproxy 캐시(선택). 주면 FQDN 정책도 판정하되, 그 결과의
-    proof는 'capture'(수집 시점 기준)로 구분된다 — config만으로 증명된
-    'config' 등급과 섞지 않는다.
+    설정 파일만으로 판정한다. 주소는 IP 면 IP 구간으로, FQDN 이면 config 에
+    적힌 FQDN 문자열로 비교한다 — FQDN 을 IP 로 풀어 IP 대역과 견주지 않는다.
     """
     policies = parsed.get("firewall_policy", []) or []
-    capture_names: set = set()
-    addr_map = build_address_map(parsed, fqdn_map, capture_names, snapshot_vdom)
-    svc_map = build_service_map(parsed)
-    vip_map = build_vip_map(parsed)
-    dns_names = collect_dns_object_names(parsed)
-    dns_info = dns_object_info(parsed)
-    _gated = gated_fqdn_names(parsed, snapshot_vdom)   # skip 사유 전달용
-    # 사유의 스코프형 문구는 **반전이 실제로 활성일 때만** — 스코프 VDOM 이
-    # vdom-dns 가 아니면 게이트 원인은 종전(이름이 vdom-dns VDOM 소속)이고,
-    # 스코프형 문구("collected from VDOM X, which uses its own DNS")는
-    # 거짓이 된다.
-    _vdd_l = {str(v).strip().lower() for v in
-              ((parsed.get("meta") or {}).get("vdom_dns_vdoms") or [])}
-    _sv_raw = str(snapshot_vdom or "").strip()
-    _snap_vdom = _sv_raw if _sv_raw.lower() in _vdd_l else ""
-    _grp_members = {
-        (g.get("name") or g.get("_edit") or ""): (g.get("member") or [])
-        for g in parsed.get("firewall_addrgrp", []) or []}
+    # **객체 이름은 VDOM 마다 따로다.** 한 표로 평탄화하면 같은 이름의 마지막
+    # 정의가 이겨, V1 정책을 V2 의 같은 이름 객체로 비교했다 — 살아 있는 정책을
+    # '가려짐'으로 말하는 오탐(재비판 R17: 이전 버전에도 있던 근본 원인). 정책이
+    # 속한 VDOM 의 객체(와 VDOM 표시가 없는 공용 객체)만으로 표를 만든다.
+    _ctx_cache: dict = {}
+
+    def _ctx(vdom: str):
+        if vdom not in _ctx_cache:
+            scoped = _scope_to_vdom(parsed, vdom)
+            amap = build_address_map(scoped)                       # 가리는 쪽
+            amap_t = build_address_map(scoped, exclude_unknown=False)  # 가려지는 쪽
+            _ctx_cache[vdom] = dict(
+                addr_map=amap, atom_map=build_fqdn_atoms(scoped, amap),
+                addr_map_t=amap_t,
+                atom_map_t=build_fqdn_atoms(scoped, amap_t, exclude_unknown=False),
+                svc_map=build_service_map(scoped), vip_map=build_vip_map(scoped),
+                dns_names=collect_dns_object_names(scoped),
+                dns_info=dns_object_info(scoped),
+                excluded=excluded_group_names(scoped))
+        return _ctx_cache[vdom]
 
     unreachable = []
     skipped = []
@@ -984,9 +1051,14 @@ def detect_unreachable(parsed: dict, fqdn_map: dict | None = None,
     for p in policies:
         status = str(p.get("status", "enable")).lower()
         schedule = p.get("schedule") or "always"
-        space, why = _policy_space(p, addr_map, svc_map, vip_map, dns_names,
-                                   capture_names, dns_info, fqdn_map, _gated,
-                                   _grp_members, _snap_vdom)
+        _c = _ctx(p.get("vdom") or "")
+        addr_map, svc_map, vip_map = _c["addr_map"], _c["svc_map"], _c["vip_map"]
+        # 가려졌는지 볼 때의 공간(제외 그룹 = 멤버 합집합 — 실제보다 넓거나 같다)
+        space, why = _policy_space(p, _c["addr_map_t"], svc_map, vip_map,
+                                   _c["dns_names"], _c["dns_info"], _c["atom_map_t"])
+        # 남을 가릴 때의 공간(제외 그룹은 모름 — 넓게 잡으면 오탐)
+        space_up, why_up = _policy_space(p, addr_map, svc_map, vip_map, _c["dns_names"],
+                                         _c["dns_info"], _c["atom_map"], _c["excluded"])
 
         if space is not None and status in ("enable", "enabled", ""):
             checked += 1
@@ -997,10 +1069,10 @@ def detect_unreachable(parsed: dict, fqdn_map: dict | None = None,
                         str(sp_pol.get("action", "")).lower() != "accept":
                     continue
                 if _space_covers(sp, space):
-                    proof = "capture" if (space.get("capture")
-                                          or sp.get("capture")) else "config"
                     unreachable.append({
-                        "proof": proof,
+                        # 언제나 설정 파일만으로 증명된다(DNS 스냅샷 경로를 뺐다).
+                        # 필드는 워크북·화면 열과의 호환을 위해 남긴다.
+                        "proof": "config",
                         "policy_id": p.get("policy_id"),
                         # **VDOM 을 들려 보낸다.** 이 항목은 조치 계획의 **첫
                         # 줄**이 되는데, 워크북이 `_vdom_of(u)` 로 VDOM 을
@@ -1020,6 +1092,13 @@ def detect_unreachable(parsed: dict, fqdn_map: dict | None = None,
                             "Every packet this policy could match is already matched "
                             f"by policy {sp_pol.get('policy_id')} above it "
                             "(source, destination, service, and interfaces are all contained)."
+                            + (" FQDN addresses are compared by their FQDN — both "
+                               "policies name the same FQDN, so this holds "
+                               "whatever it resolves to."
+                               # 위 정책이 'all' 이면 같은 FQDN 을 가리킨 것이 아니다
+                               if ((space.get("src_atoms") and sp.get("src_atoms"))
+                                   or (space.get("dst_atoms") and sp.get("dst_atoms")))
+                               else "")
                         ),
                     })
                     break
@@ -1086,12 +1165,12 @@ def detect_unreachable(parsed: dict, fqdn_map: dict | None = None,
         # 스케줄 정책은 꺼진 시간대에 아래 정책이 매칭될 수 있고, VIP 목적지
         # 정책은 DNAT된 트래픽만 매칭하므로 일반 트래픽을 가리지 못한다
         # (mappedip 공간을 일반 공간처럼 쓰면 오탐).
-        if space is not None and status in ("enable", "enabled", "") \
+        if space_up is not None and status in ("enable", "enabled", "") \
                 and str(schedule).lower() == "always" \
-                and not space.get("vip_dst"):
+                and not space_up.get("vip_dst"):
             if _may_shadow(p):
                 shadowers_by_vdom.setdefault(p.get("vdom") or "",
-                                             []).append((p, space))
+                                             []).append((p, space_up))
             else:
                 # **믿지 못한 가림막도 흔적을 남긴다.** 이 목록이 비지 않으면
                 # '발견 0건'은 '이상 없음'이 아니라 '증거로 쓸 수 있는 정책이
@@ -1104,6 +1183,19 @@ def detect_unreachable(parsed: dict, fqdn_map: dict | None = None,
                     "reason": "uses policy fields APO does not model, so it is "
                               "not used as evidence that other policies are dead",
                 })
+        elif space is not None and space_up is None \
+                and status in ("enable", "enabled", "") \
+                and str(schedule).lower() == "always":
+            # 검사는 됐지만(가려졌는지는 봤다) 남을 가리는 증거로는 쓰지 않은 정책 —
+            # 제외 멤버가 있는 그룹을 쓴다. 아무 데도 안 남으면 '발견 0건'이 '이상
+            # 없음'으로 읽힌다(재비판 R19, 라운드 43 과 같은 이유).
+            untrusted.append({
+                "policy_id": p.get("policy_id"),
+                "vdom": p.get("vdom") or "",
+                "name": p.get("name", ""),
+                "reason": (why_up or "address cannot be compared")
+                          + ", so it is not used as evidence that other policies are dead",
+            })
 
     return {
         "unreachable": unreachable,
@@ -1115,7 +1207,6 @@ def detect_unreachable(parsed: dict, fqdn_map: dict | None = None,
         "total_enabled": sum(
             1 for p in policies
             if str(p.get("status", "enable")).lower() in ("enable", "enabled", "")),
-        "capture_used": bool(fqdn_map),
         # **advisory — 판정이 아니다.** 로깅 꺼진 정책은 도달불가/shadow 판정에
         # 일절 관여하지 않는다(위 unreachable/skipped/checked 는 이 키를 읽지
         # 않는다). config 에 이미 있는 사실을 별도 감사 신호로 실어 보낼 뿐이다.
@@ -1126,13 +1217,14 @@ def detect_unreachable(parsed: dict, fqdn_map: dict | None = None,
             "this check, so they are neither reported nor counted here. "
             "Conservative static analysis: a policy is reported only when a single "
             "always-on policy above it provably matches every packet it could match. "
-            "Policies using FQDN/geography/ISDB/user objects or negation are skipped "
+            "FQDN address objects are compared by their FQDN as written in the "
+            "configuration, so no DNS data is needed for them. "
+            "Policies using wildcard-FQDN/geography/ISDB/user objects or negation are skipped "
             "(listed above), and combined shadowing by multiple policies is not "
             "evaluated — so this list can miss cases, but it does not false-positive. "
-            "Routing and NAT are not considered. Findings marked proof="
-            "'capture' rely on a DNS cache snapshot and are provable as of "
-            "the capture time; proof='config' findings are provable from the "
-            "configuration alone."
+            "Routing and NAT are not considered. An FQDN is never compared with "
+            "an IP range — it is not resolved. Every finding is provable from "
+            "the configuration alone."
         ),
     }
 
